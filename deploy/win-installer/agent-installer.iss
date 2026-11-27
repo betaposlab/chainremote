@@ -307,7 +307,13 @@ Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Windows Defender Security Cente
 ;       물고 있는 서비스는 STOP_PENDING 에 머물 수 있는데, 이 항목은 waituntilterminated
 ;       라 여기서 멈추면 뒤 단계가 통째로 실행되지 않는다.
 ;   실패해도 제거를 막지 않는다(전부 SilentlyContinue + exit 0).
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{commonappdata}\ChainRemote\uninstall-core.ps1"" -AppDir ""{code:CRAgentDir}"" -Log ""{commonappdata}\ChainRemote\updater.log"""; Flags: runhidden waituntilterminated; RunOnceId: "CoreUninstall2"
+;
+;   ★단계 기록은 C:\Windows\Temp\ChainRemote_uninstall.log 에 남는다(2026-11-27~). 아래
+;   [UninstallDelete] 가 ProgramData\ChainRemote\*.log 를 지우므로 updater.log 에 쓴 줄은
+;   제거가 끝나면 사라졌다 — 테스트2 푸시 지우기(11-26)에서 Inno /LOG 만 남고 단계 기록은 없었다.
+;   스크립트는 -Log 와 상관없이 늘 Temp 에 쓴다 — 옛 설치본의 항목이 -Log updater.log 를 넘겨도
+;   마찬가지다(스크립트 파일은 업데이트마다 새로 깔리므로 어느 항목이 돌든 새 판이 돈다).
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{commonappdata}\ChainRemote\uninstall-core.ps1"" -AppDir ""{code:CRAgentDir}"" -Log ""{win}\Temp\ChainRemote_uninstall.log"""; Flags: runhidden waituntilterminated; RunOnceId: "CoreUninstall2"
 ; 숨겨둔 코어 제거 항목도 정리 (고아 레지스트리 방지). 32/64 view 둘 다.
 Filename: "reg.exe"; Parameters: "delete HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ChainRemote /f /reg:64"; Flags: runhidden; RunOnceId: "DelCoreArp64"
 Filename: "reg.exe"; Parameters: "delete HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ChainRemote /f /reg:32"; Flags: runhidden; RunOnceId: "DelCoreArp32"
@@ -327,7 +333,8 @@ Filename: "reg.exe"; Parameters: "delete HKLM\SOFTWARE\ChainRemote /v EnrollAnsw
 ;   지우려 하면 실행 중 파일이라 실패한다. 그래서 여태 폴더째 남아 있었다.
 ;
 ; 제거는 사용자가 명시적으로 원한 행위라 로그까지 같이 지운다. "제어판에서 지웠는데 폴더가
-;   남아 있다"는 완전 제거 기대를 배신한다.
+;   남아 있다"는 완전 제거 기대를 배신한다. 제거 자체의 기록만은 Windows\Temp 에 남긴다
+;   (위 [UninstallRun] — 지운 뒤에 무슨 일이 있었는지 볼 자리가 없으면 안 되므로).
 ;   ★자동 업데이트는 여기 안 걸린다. Inno 는 같은 AppId 위에 설치하면 업그레이드로 처리하고,
 ;   업그레이드는 [UninstallRun]/[UninstallDelete] 를 실행하지 않는다. 업데이트마다 로그가
 ;   날아갈 걱정은 없다는 뜻이다.

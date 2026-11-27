@@ -18,6 +18,15 @@
 #   * Every step writes its outcome. The previous inline version wrote nothing at all, so a
 #     failed uninstall left no trace and had to be guessed at.
 
+#   * The log must outlive the uninstall. [UninstallDelete] wipes ProgramData\ChainRemote\*.log
+#     right after this script, so lines written to updater.log were gone before anyone could
+#     read them (2026-11-26, a push uninstall on Test2: Inno's own /LOG survived in
+#     Windows\Temp, the step log did not). Every line now goes to Windows\Temp as well, next
+#     to the push uninstall's ChainRemote_push_uninstall.log.
+#     Installs from before this change carry an [UninstallRun] entry that passes
+#     -Log updater.log. The copy below does not depend on that argument: this file is
+#     re-copied on every update, so whichever entry Inno runs, it runs this version.
+
 param(
     [string]$AppDir = "",
     [string]$Log = ""
@@ -25,16 +34,34 @@ param(
 
 $ErrorActionPreference = "Continue"
 
-function Write-Log([string]$msg) {
-    if (-not $Log) { return }
+$winDir = $env:windir
+if (-not $winDir) { $winDir = $env:SystemRoot }
+if (-not $winDir) { $winDir = "C:\Windows" }
+$KeepLog = Join-Path $winDir "Temp\ChainRemote_uninstall.log"
+
+function Write-Line([string]$path, [string]$line) {
     try {
-        $dir = Split-Path $Log
+        $dir = Split-Path $path
         if ($dir -and -not (Test-Path $dir)) {
             New-Item -Path $dir -ItemType Directory -Force | Out-Null
         }
-        Add-Content -Path $Log -Value ((Get-Date -Format "yyyy-MM-dd HH:mm:ss") + " uninstall: " + $msg)
+        Add-Content -Path $path -Value $line
     } catch { }
 }
+
+function Write-Log([string]$msg) {
+    $line = (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + " uninstall: " + $msg
+    Write-Line $KeepLog $line
+    # -ne on strings is case-insensitive, so C:\WINDOWS vs C:\Windows is one file.
+    if ($Log -and ($Log -ne $KeepLog)) { Write-Line $Log $line }
+}
+
+# A machine that is removed and reinstalled over and over keeps appending; start over past 1 MB.
+try {
+    if ((Test-Path $KeepLog) -and ((Get-Item $KeepLog).Length -gt 1MB)) {
+        Remove-Item $KeepLog -Force -ErrorAction SilentlyContinue
+    }
+} catch { }
 
 function Get-Svc {
     return (Get-Service ChainRemote -ErrorAction SilentlyContinue)

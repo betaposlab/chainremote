@@ -140,6 +140,8 @@ String crFirewallErrorText(String code) {
   if (code == 'timeout') return '끄는 명령이 30초 안에 끝나지 않음';
   if (code == 'spawn') return '끄는 명령을 실행하지 못함';
   if (code == 'wait') return '끄는 명령의 상태를 확인하지 못함';
+  // 체인2 매장이 보내는 코드 — 명령은 끝났는데 다시 읽어도 켜져 있음(그룹 정책이 막는 PC 등).
+  if (code == 'stillon') return '끄는 명령은 끝났는데 계속 켜져 있음(정책이 막는 듯)';
   if (code.startsWith('exit')) {
     final n = code.substring(4);
     return n.isEmpty ? '끄는 명령이 실패함' : '끄는 명령이 실패함(코드 $n)';
@@ -250,28 +252,35 @@ CrVanState? crVanState(BuildContext context, Peer peer) {
       '포스앱(OKPOS)이 켜지면 에이전트가 데몬을 다시 띄워 살립니다.');
 }
 
+/// VAN 표시의 색·설명 — 카드 배지와 표 칸이 같이 쓴다.
+///   ★기기가 꺼져 있으면 데몬 상태를 **알 수 없다**. 하트비트가 끊기면 서버 값이 마지막으로
+///   본 그대로 얼어붙는데, 그걸 현재처럼 그리면 꺼진 POS 가 'KSNET 정상'으로 뜬다 —
+///   카드결제가 되는지 안 되는지 아무도 모르는 상태를 "정상"이라고 말하는 셈이다.
+///   색을 죽이고 "마지막 확인" 임을 문구로 밝힌다(숨기지는 않는다 — 값 자체는 진단에 쓴다).
+///   표 칸은 처음에 이 처리가 빠져 꺼진 기기도 초록 'KSNET 정상'으로 남아 있었다(2026-11-26 확인).
+({Color bg, Color fg, String tip}) crVanLook(
+    BuildContext context, Peer peer, CrVanState st) {
+  if (!peer.online) {
+    final c = CrColors.of(context);
+    return (
+      bg: c.chipBg,
+      fg: c.textSubtle,
+      tip: '기기가 꺼져 있어 지금 상태는 알 수 없습니다.\n마지막으로 확인된 상태: ${st.tip}',
+    );
+  }
+  return (bg: st.bg, fg: st.fg, tip: st.tip);
+}
+
 CrBadge? crVanBadge(BuildContext context, Peer peer) {
   final st = crVanState(context, peer);
   if (st == null) return null;
-  // ★기기가 꺼져 있으면 데몬 상태를 **알 수 없다**. 하트비트가 끊기면 서버 값이 마지막으로
-  //   본 그대로 얼어붙는데, 그걸 현재처럼 그리면 꺼진 POS 가 'KSNET 정상'으로 뜬다 —
-  //   카드결제가 되는지 안 되는지 아무도 모르는 상태를 "정상"이라고 말하는 셈이다.
-  //   색을 죽이고 "마지막 확인" 임을 문구로 밝힌다(숨기지는 않는다 — 값 자체는 진단에 쓴다).
-  if (!peer.online) {
-    final c = CrColors.of(context);
-    return _crChip(context,
-        icon: Icons.credit_card,
-        label: st.label,
-        bg: c.chipBg,
-        fg: c.textSubtle,
-        tip: '기기가 꺼져 있어 지금 상태는 알 수 없습니다.\n마지막으로 확인된 상태: ${st.tip}');
-  }
+  final look = crVanLook(context, peer, st);
   return _crChip(context,
       icon: Icons.credit_card,
       label: st.label,
-      bg: st.bg,
-      fg: st.fg,
-      tip: st.tip);
+      bg: look.bg,
+      fg: look.fg,
+      tip: look.tip);
 }
 
 List<CrBadge> crWatchBadges(BuildContext context, Peer peer) => [
@@ -927,17 +936,19 @@ class _PeerCardState extends State<_PeerCard>
   Widget _vanCell(BuildContext context, Peer peer) {
     final st = crVanState(context, peer);
     if (st == null) return _crMuted(context, '—');
+    // 꺼진 기기는 카드 배지처럼 흐리게 '마지막 확인'으로(crVanLook).
+    final look = crVanLook(context, peer, st);
     return Tooltip(
-      message: st.tip,
+      message: look.tip,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-        decoration:
-            BoxDecoration(color: st.bg, borderRadius: BorderRadius.circular(4)),
+        decoration: BoxDecoration(
+            color: look.bg, borderRadius: BorderRadius.circular(4)),
         child: Text(st.columnLabel,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                fontSize: 10, fontWeight: FontWeight.w600, color: st.fg)),
+                fontSize: 10, fontWeight: FontWeight.w600, color: look.fg)),
       ),
     );
   }

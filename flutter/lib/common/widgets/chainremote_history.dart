@@ -32,6 +32,13 @@ class CrSession {
   /// 예약 원격 창으로 **수락 없이** 들어간 접속인가(마이그049).
   ///   거래처가 접속 시 알려 준 사실이라 추측이 아니다.
   final bool viaSchedWindow;
+  /// 어느 앱으로 한 원격인가 — 'chain1'(기본)·'chain2'(마이그068).
+  ///   체인2 기록은 체인2 서버가 원격이 끝난 뒤 한 번에 넣고, remote_id 는 비우고
+  ///   체인2 기기 번호(10자리)를 따로 싣는다.
+  final String app;
+  final String chain2DeviceId;
+
+  bool get isChain2 => app == 'chain2';
 
   CrSession({
     required this.customerName,
@@ -45,6 +52,8 @@ class CrSession {
     required this.operatorName,
     required this.resolution,
     required this.viaSchedWindow,
+    required this.app,
+    required this.chain2DeviceId,
   });
 
   factory CrSession.fromJson(Map<String, dynamic> j) {
@@ -71,6 +80,8 @@ class CrSession {
       operatorName: (j['operatorName'] ?? '').toString(),
       resolution: (s['resolution'] ?? '').toString(),
       viaSchedWindow: s['viaSchedWindow'] == true,
+      app: s['app'] == 'chain2' ? 'chain2' : 'chain1',
+      chain2DeviceId: (s['chain2DeviceId'] ?? '').toString(),
     );
   }
 }
@@ -282,12 +293,44 @@ Widget _sessionTile(BuildContext context, CrSession s,
               ),
               const SizedBox(width: 8),
             ],
+            // 이름(또는 일시) 바로 뒤에 '체인2' 꼬리표. 이름이 길면 이름만 말줄임되고
+            //   꼬리표와 오른쪽 처리결과 배지는 늘 보인다.
             Expanded(
-              child: Text(
-                headText,
-                style:
-                    const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-                overflow: TextOverflow.ellipsis,
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      headText,
+                      style: const TextStyle(
+                          fontSize: 13.5, fontWeight: FontWeight.w700),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  // 체인리모트 2 로 한 원격 — 패널 지원 기록 표와 같은 글·설명.
+                  if (s.isChain2)
+                    Tooltip(
+                      message: s.chain2DeviceId.isEmpty
+                          ? '체인리모트 2 로 한 원격 — 체인2 서버가 자동으로 남긴 기록'
+                          : '체인리모트 2 로 한 원격 — 체인2 서버가 자동으로 남긴 기록\n'
+                              '체인2 기기 번호 ${s.chain2DeviceId}',
+                      child: Container(
+                        margin: const EdgeInsets.only(left: 6),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0EA5E9).withOpacity(0.15),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text('체인2',
+                            style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: isDark
+                                    ? const Color(0xFF7DD3FC)
+                                    : const Color(0xFF0369A1))),
+                      ),
+                    ),
+                ],
               ),
             ),
             if (resLabel != null)
@@ -351,8 +394,9 @@ List<CrSession> _applyFilter(List<CrSession> list, String query, int period) {
     out = out.where((s) {
       final cats = s.categories.map((k) => kCrCategories[k] ?? '').join(' ');
       // 날짜 문자열도 검색 대상 — "07.14" 같은 날짜 검색이 자연스럽게 된다.
-      final hay =
-          '${s.customerName} ${s.remoteId} ${s.description} ${s.contactName} '
+      // 체인2 기록은 체인1 ID 가 비어 있으므로 체인2 기기 번호로도 찾게 한다.
+      final hay = '${s.customerName} ${s.remoteId} ${s.chain2DeviceId} '
+          '${s.description} ${s.contactName} '
           '${s.operatorName} $cats ${_fmtDateTime(s.startedAt)}';
       return hay.toLowerCase().contains(q);
     }).toList();
