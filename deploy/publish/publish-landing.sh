@@ -169,19 +169,39 @@ else
   # 안 올렸어도 페이지는 이 파일을 가리킨다. 링크가 404 인 채로 발행을 끝내지 않는다.
   verify "$CHAINGO_LINKED"
 fi
+# ★덮어쓴 HTML 은 올린 직후 잠깐 옛 판이 나온다. 2026-12-08 HQ 1.4.171 때 업로드 몇 초 뒤
+#   읽은 index.html 이 옛 판이었고 30초쯤 지나 새 판으로 바뀌었다(Cafe24 앞단 openresty).
+#   그 한 번으로 검증이 멈추면 뒤의 [6/6] 옛 파일 정리와 [7/7] 626.kr/main 갱신이 통째로
+#   빠져 626.kr 만 옛 버전으로 남는다. 그래서 HTML 은 기다려 가며 다시 읽고, 3분이 지나도
+#   옛 판이면 그때 실패로 본다. 실행파일은 버전마다 새 이름이라 이 문제가 없다.
+LIVE_HTML="$WORK/live.html"
+live_html_until() { # $1=URL $2=확인 함수(받은 파일, 나머지 인자) — 3분 안에 통과하면 0
+  local url="$1" check="$2" i
+  shift 2
+  for i in $(seq 1 18); do
+    if curl -fsS --max-time 20 "$url" -o "$LIVE_HTML" && "$check" "$LIVE_HTML" "$@"; then
+      return 0
+    fi
+    if (( i < 18 )); then sleep 10; fi
+  done
+  return 1
+}
+same_sha() { [[ "$(shasum -a 256 "$1" | cut -d' ' -f1)" == "$2" ]]; }
+has_text() { grep -qF "$2" "$1"; }
 # 방침도 실제로 받아 본다 — 올렸다고 믿지 않는 원칙은 여기에도 적용된다.
 for DOC in privacy.html terms.html; do
   D_LOCAL="$(shasum -a 256 "$(dirname "$INDEX_SRC")/$DOC" | cut -d' ' -f1)"
-  D_LIVE="$(curl -fsS --max-time 20 "$PUBLIC_BASE/$DOC" | shasum -a 256 | cut -d' ' -f1)"
-  if [[ "$D_LOCAL" == "$D_LIVE" ]]; then
+  if live_html_until "$PUBLIC_BASE/$DOC" same_sha "$D_LOCAL"; then
     echo "    ✓ $DOC"
   else
-    echo "    ✗ $DOC → 올린 것과 내용이 다름"; fail=1
+    echo "    ✗ $DOC → 3분을 기다려도 올린 것과 내용이 다름"; fail=1
   fi
 done
-PAGE="$(curl -fsS "$PUBLIC_BASE/")"
-printf '%s' "$PAGE" | grep -q "$HQ_NAME" || { echo "    ✗ 페이지가 $HQ_NAME 을 안 가리킴"; fail=1; }
-printf '%s' "$PAGE" | grep -qE 'downloads/[^"]*Agent[^"]*\.exe' && { echo "    ✗ 라이브 페이지에 Agent 링크가 남아있음"; fail=1; }
+if live_html_until "$PUBLIC_BASE/" has_text "$HQ_NAME"; then
+  grep -qE 'downloads/[^"]*Agent[^"]*\.exe' "$LIVE_HTML" && { echo "    ✗ 라이브 페이지에 Agent 링크가 남아있음"; fail=1; }
+else
+  echo "    ✗ 3분을 기다려도 페이지가 $HQ_NAME 을 안 가리킴"; fail=1
+fi
 [[ $fail -eq 0 ]] || { echo "✗ 검증 실패 — 위 항목 확인 필요." >&2; exit 1; }
 echo "    ✓ 페이지 표기 일치"
 
