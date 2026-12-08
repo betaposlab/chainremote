@@ -224,12 +224,25 @@ echo "[4/5] 발행 (NAS + 채널 + 랜딩)..."
 if [[ "$KIND" == "agent" ]]; then
   NAS_HOST="${NAS_HOST:-chang@100.93.42.91}" bash "$REPO/deploy/publish/release-agent.sh" "$DEST" "$NOTES"
 else
-  NAS_HOST="${NAS_HOST:-chang@100.93.42.91}" bash "$REPO/deploy/publish/publish-hq.sh" "$DEST" "$NOTES"
   # ChainGo(포터블 HQ) 동반 갱신 — 자동업뎃 경로가 없는 무설치 exe 라 여기 안 묶으면
-  # 영원히 옛 버전 고착(1.4.38 5개월 사고, 2026-07-16). 실패해도 HQ 발행 자체는 유효라 경고만.
+  # 영원히 옛 버전 고착(1.4.38 5개월 사고, 2026-07-16).
+  # ★순서가 핵심이다(2026-12-08): ChainGo 를 만들어 랜딩 downloads 에 먼저 올려 둔 다음에
+  #   latest.json 을 바꾼다. 패널 [ChainGo 다운로드] 는 latest.json 의 hq 버전으로
+  #   ChainGo_v{버전}.exe 를 찾으므로, 예전 순서(HQ 발행 → ChainGo 빌드 → 랜딩 업로드)에선
+  #   그 사이 버튼이 404 였다(1.4.171 때 약 4분). 같은 이유로 ChainGo 를 못 만들거나 못 올리면
+  #   **아무것도 발행하지 않고** 멈춘다 — 예전처럼 HQ 만 먼저 내보내면 그 버튼이 고칠 때까지
+  #   404 로 남는다. publish-hq.sh 도 같은 조건을 스스로 검사한다.
   if ! bash "$REPO/deploy/publish/release-chaingo.sh"; then
-    echo "⚠ ChainGo 동반 빌드 실패 — HQ 발행은 완료. deploy/publish/release-chaingo.sh 단독 재실행 필요." >&2
+    echo "✗ ChainGo 빌드 실패 — 아무것도 발행하지 않았습니다(latest.json·랜딩·패널 그대로)." >&2
+    echo "  원인을 고친 뒤 ./deploy/release-full.sh hq 를 다시 돌리세요." >&2
+    exit 1
   fi
+  if ! bash "$REPO/deploy/publish/publish-landing.sh" --stage-chaingo "$REPO/dist/ChainGo_v$VERSION.exe"; then
+    echo "✗ ChainGo 를 랜딩에 미리 올리지 못했습니다 — 아무것도 발행하지 않았습니다." >&2
+    echo "  Cafe24 를 확인한 뒤 ./deploy/release-full.sh hq 를 다시 돌리세요." >&2
+    exit 1
+  fi
+  NAS_HOST="${NAS_HOST:-chang@100.93.42.91}" bash "$REPO/deploy/publish/publish-hq.sh" "$DEST" "$NOTES"
   # ★영업 랜딩. 이걸 파이프라인 밖에 두는 한 반드시 잊는다 — v1.4.16 으로 6주
   #   방치된 게 그래서였고, 그 교훈으로 publish-landing.sh 를 만들고도 **호출을 안 걸어**
   #   2026-08-13 에 또 1.4.108 로 남아 있었다. 사람이 기억해야 하는 단계는 단계가 아니다.

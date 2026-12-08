@@ -13,6 +13,9 @@
 #   — 그렇게 하다가 v1.4.16 으로 6주 방치된 게 이 스크립트를 만든 이유다.
 #
 # 사용: ./deploy/publish/publish-landing.sh [ChainGo_vX.Y.Z.exe 경로]
+#       ./deploy/publish/publish-landing.sh --stage-chaingo <ChainGo_vX.Y.Z.exe 경로>
+#         → ChainGo 파일만 downloads 에 올리고 공개 주소로 확인한다. 페이지는 안 건드린다.
+#           release-full.sh hq 가 latest.json 을 바꾸기 **전에** 부른다(아래 그 블록 설명).
 #   Cafe24 비번 = 환경변수 CAFE24_PW, 없으면 FileZilla 설정에서 런타임 추출.
 
 set -euo pipefail
@@ -51,6 +54,55 @@ PY
 fi
 if [[ -z "$PW" ]]; then
   echo "✗ Cafe24 비번을 못 찾음 — CAFE24_PW 환경변수로 주세요." >&2
+  exit 1
+fi
+
+# ── 공개 주소 대조 도구 ─────────────────────────────────────────────────────
+# ★덮어쓴 파일은 올린 직후 잠깐 옛 판이 나온다. 2026-12-08 HQ 1.4.171 때 업로드 몇 초 뒤
+#   읽은 index.html 이 옛 판이었고 30초쯤 지나 새 판으로 바뀌었다(Cafe24 앞단 openresty).
+#   그 한 번으로 검증이 멈추면 뒤의 [6/6] 옛 파일 정리와 [7/7] 626.kr/main 갱신이 통째로
+#   빠져 626.kr 만 옛 버전으로 남는다. 그래서 공개 주소는 기다려 가며 다시 읽고, 3분이
+#   지나도 옛 판이면 그때 실패로 본다. 같은 이름으로 다시 올린 실행파일도 같은 일을 겪는다.
+LIVE_FILE="$WORK/live.bin"
+live_until() { # $1=URL $2=확인 함수(받은 파일, 나머지 인자) — 3분 안에 통과하면 0
+  local url="$1" check="$2" i
+  shift 2
+  for i in $(seq 1 18); do
+    if curl -fsS --max-time 120 "$url" -o "$LIVE_FILE" && "$check" "$LIVE_FILE" "$@"; then
+      return 0
+    fi
+    if (( i < 18 )); then sleep 10; fi
+  done
+  return 1
+}
+same_sha() { [[ "$(shasum -a 256 "$1" | cut -d' ' -f1)" == "$2" ]]; }
+has_text() { grep -qF "$2" "$1"; }
+
+# ── ChainGo 미리 올리기 (--stage-chaingo) ───────────────────────────────────
+# 패널 [ChainGo 다운로드] 는 latest.json 의 hq 버전으로 downloads/ChainGo_v{버전}.exe 를 찾아
+#   보낸다(ChainRemotePanel app/api/tenants/[id]/chaingo). 예전 release-full.sh hq 는 latest.json
+#   을 먼저 바꾸고 ChainGo 를 그 뒤에 빌드·업로드해서, 그 사이 버튼이 404 였다(2026-12-08
+#   HQ 1.4.171 때 약 4분, 빌드가 길면 15분, 빌드가 실패하면 고칠 때까지).
+# 그래서 latest.json 을 바꾸기 전에 ChainGo 파일만 새 이름으로 먼저 올려 둔다. 페이지는 아직
+#   옛 링크를 가리키므로 방문자에게 달라지는 것은 없다. publish-hq.sh 는 이 파일이 공개 주소에
+#   없으면 latest.json 을 바꾸지 않는다.
+if [[ "${1:-}" == "--stage-chaingo" ]]; then
+  CG_SRC="${2:-}"
+  CG_FILE="$(basename "$CG_SRC")"
+  if [[ ! -f "$CG_SRC" || ! "$CG_FILE" =~ ^ChainGo_v[0-9]+\.[0-9]+\.[0-9]+\.exe$ ]]; then
+    echo "사용법: $0 --stage-chaingo <dist/ChainGo_vX.Y.Z.exe>" >&2
+    exit 1
+  fi
+  echo "[미리 올리기] $CG_FILE → $PUBLIC_BASE/downloads/ (페이지는 그대로)"
+  cp "$CG_SRC" "$WORK/$CG_FILE"
+  CG_SHA="$(shasum -a 256 "$WORK/$CG_FILE" | cut -d' ' -f1)"
+  lftp -e "set sftp:auto-confirm yes; set net:timeout 20; put -O $REMOTE_DIR/downloads $WORK/$CG_FILE; quit" \
+    -u "$USER","$PW" "sftp://$HOST:22" >/dev/null
+  if live_until "$PUBLIC_BASE/downloads/$CG_FILE" same_sha "$CG_SHA"; then
+    echo "    ✓ 공개 주소에서 받아 sha 확인 — latest.json 을 바꿔도 패널 버튼이 끊기지 않습니다"
+    exit 0
+  fi
+  echo "✗ $CG_FILE 을 올렸지만 3분 안에 공개 주소에서 같은 파일을 받지 못했습니다." >&2
   exit 1
 fi
 
@@ -153,13 +205,18 @@ echo "    ✓ 업로드 완료"
 echo "[5/6] 공개 URL 검증..."
 fail=0
 verify() { # $1=파일명 $2=기대sha(옵션)
-  local u="$PUBLIC_BASE/downloads/$1" code got
-  code="$(curl -s -o /dev/null -w '%{http_code}' -I "$u")"
-  if [[ "$code" != "200" ]]; then echo "    ✗ $1 → HTTP $code"; fail=1; return; fi
+  local u="$PUBLIC_BASE/downloads/$1" code
   if [[ -n "${2:-}" ]]; then
-    got="$(curl -fsS "$u" | shasum -a 256 | cut -d' ' -f1)"
-    if [[ "$got" != "$2" ]]; then echo "    ✗ $1 → sha 불일치"; fail=1; return; fi
+    # 같은 이름으로 다시 올린 경우(같은 버전 재발행) 잠깐 옛 바이트가 나올 수 있어 기다려 본다.
+    if live_until "$u" same_sha "$2"; then
+      echo "    ✓ $1"
+    else
+      echo "    ✗ $1 → 3분을 기다려도 못 받거나 sha 불일치"; fail=1
+    fi
+    return 0
   fi
+  code="$(curl -s -o /dev/null -w '%{http_code}' -I "$u")"
+  if [[ "$code" != "200" ]]; then echo "    ✗ $1 → HTTP $code"; fail=1; return 0; fi
   echo "    ✓ $1"
 }
 verify "$HQ_NAME" "$HQ_SHA"
@@ -169,36 +226,18 @@ else
   # 안 올렸어도 페이지는 이 파일을 가리킨다. 링크가 404 인 채로 발행을 끝내지 않는다.
   verify "$CHAINGO_LINKED"
 fi
-# ★덮어쓴 HTML 은 올린 직후 잠깐 옛 판이 나온다. 2026-12-08 HQ 1.4.171 때 업로드 몇 초 뒤
-#   읽은 index.html 이 옛 판이었고 30초쯤 지나 새 판으로 바뀌었다(Cafe24 앞단 openresty).
-#   그 한 번으로 검증이 멈추면 뒤의 [6/6] 옛 파일 정리와 [7/7] 626.kr/main 갱신이 통째로
-#   빠져 626.kr 만 옛 버전으로 남는다. 그래서 HTML 은 기다려 가며 다시 읽고, 3분이 지나도
-#   옛 판이면 그때 실패로 본다. 실행파일은 버전마다 새 이름이라 이 문제가 없다.
-LIVE_HTML="$WORK/live.html"
-live_html_until() { # $1=URL $2=확인 함수(받은 파일, 나머지 인자) — 3분 안에 통과하면 0
-  local url="$1" check="$2" i
-  shift 2
-  for i in $(seq 1 18); do
-    if curl -fsS --max-time 20 "$url" -o "$LIVE_HTML" && "$check" "$LIVE_HTML" "$@"; then
-      return 0
-    fi
-    if (( i < 18 )); then sleep 10; fi
-  done
-  return 1
-}
-same_sha() { [[ "$(shasum -a 256 "$1" | cut -d' ' -f1)" == "$2" ]]; }
-has_text() { grep -qF "$2" "$1"; }
 # 방침도 실제로 받아 본다 — 올렸다고 믿지 않는 원칙은 여기에도 적용된다.
+#   덮어쓴 HTML 은 잠깐 옛 판이 나오므로(맨 위 live_until 설명) 기다려 가며 다시 읽는다.
 for DOC in privacy.html terms.html; do
   D_LOCAL="$(shasum -a 256 "$(dirname "$INDEX_SRC")/$DOC" | cut -d' ' -f1)"
-  if live_html_until "$PUBLIC_BASE/$DOC" same_sha "$D_LOCAL"; then
+  if live_until "$PUBLIC_BASE/$DOC" same_sha "$D_LOCAL"; then
     echo "    ✓ $DOC"
   else
     echo "    ✗ $DOC → 3분을 기다려도 올린 것과 내용이 다름"; fail=1
   fi
 done
-if live_html_until "$PUBLIC_BASE/" has_text "$HQ_NAME"; then
-  grep -qE 'downloads/[^"]*Agent[^"]*\.exe' "$LIVE_HTML" && { echo "    ✗ 라이브 페이지에 Agent 링크가 남아있음"; fail=1; }
+if live_until "$PUBLIC_BASE/" has_text "$HQ_NAME"; then
+  grep -qE 'downloads/[^"]*Agent[^"]*\.exe' "$LIVE_FILE" && { echo "    ✗ 라이브 페이지에 Agent 링크가 남아있음"; fail=1; }
 else
   echo "    ✗ 3분을 기다려도 페이지가 $HQ_NAME 을 안 가리킴"; fail=1
 fi

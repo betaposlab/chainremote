@@ -31,6 +31,23 @@ if [[ "$(basename "$EXE")" != "$EXPECTED_NAME" ]]; then
   exit 1
 fi
 
+# ★ChainGo 가 먼저 올라가 있어야 hq 채널을 바꾼다(2026-12-08).
+#   패널 [ChainGo 다운로드] 는 latest.json 의 hq 버전으로 아래 주소의 ChainGo_v{버전}.exe 로
+#   보낸다(ChainRemotePanel app/api/tenants/[id]/chaingo 의 LANDING_DOWNLOADS — 주소를 바꾸면
+#   양쪽을 같이). hq 채널이 먼저 바뀌면 ChainGo 가 올라갈 때까지 그 버튼이 404 였다(1.4.171 때
+#   약 4분). release-full.sh hq 는 이 순서를 지키고, 이 스크립트를 따로 돌릴 때도 여기서 막는다.
+#   아무것도 건드리기 전에 본다 — 막히면 NAS·latest.json·push.json 모두 그대로다.
+CHAINGO_URL="https://betaposlab.com/chainremote/downloads/ChainGo_v${VERSION}.exe"
+CG_CODE="$(curl -s -o /dev/null -w '%{http_code}' -I --max-time 20 "$CHAINGO_URL" || true)"
+if [[ "$CG_CODE" != "200" ]]; then
+  echo "✗ ERROR — ChainGo_v${VERSION}.exe 가 아직 랜딩에 없습니다(HTTP $CG_CODE)." >&2
+  echo "  이대로 latest.json 을 바꾸면 패널 [ChainGo 다운로드] 가 404 가 됩니다. 먼저 올리세요:" >&2
+  echo "    ./deploy/publish/release-chaingo.sh" >&2
+  echo "    ./deploy/publish/publish-landing.sh --stage-chaingo dist/ChainGo_v${VERSION}.exe" >&2
+  exit 1
+fi
+echo "[확인] ChainGo_v${VERSION}.exe 가 랜딩에 있음 — 패널 버튼이 끊기지 않습니다"
+
 NAS_HOST="${NAS_HOST:-chang@192.168.68.103}"
 NAS_WEB_DIR="${NAS_WEB_DIR:-/volume1/web/chainremote}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://sepani.synology.me/chainremote}"
