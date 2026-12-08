@@ -202,6 +202,7 @@ pub fn set_kind(kind: &str) {
 ///   판정을 보류하는 조건은 tick 의 게이트와 같다: 프로세스는 있는데 에이전트가 켜진 뒤 한 번도
 ///   정상이었던 적이 없을 때. 한 번이라도 돌았다가 멈춘 것이면 진짜 고장이라 false 가 나가고,
 ///   포스앱이 떠 있는데 서비스가 안 켜진 것(POS_RACE)도 영업 중 고장이라 false 가 나간다.
+///   되살리다 손을 놓은 것(GAVE_UP)도 false 다 — 아래 주석.
 pub fn current_ok() -> Option<bool> {
     let on = KIND.lock().map(|k| !k.is_empty()).unwrap_or(false);
     if !on {
@@ -209,6 +210,13 @@ pub fn current_ok() -> Option<bool> {
     }
     if LAST_OK.load(Ordering::Relaxed) {
         return Some(true);
+    }
+    // ★손을 놓았으면 판정 보류가 아니라 고장이다. 아래 보류 조건은 손을 놓았는지를 보지 않아서,
+    //   부팅 뒤 한 번도 안 돈 데몬을 세 번 다시 띄우려다 실패하고 손을 놓은 경우가 그대로 '대기'로
+    //   나갔다 — 복구 실패 경보가 아무 데도 안 닿았다(2026-12-08 테스트2: 부팅 때 KSCAT 이
+    //   관리자 권한 창에서 막혀 아예 없었는데, 패널·HQ 는 재시작 0번 'KSNET 대기').
+    if GAVE_UP.load(Ordering::Relaxed) {
+        return Some(false);
     }
     // 아직 한 번도 안 돌았고 프로그램은 떠 있다 = 리더기를 안 켠 것으로 본다.
     //   단 포스앱이 떠 있으면 영업 중이라 대기가 아니다 — '중지'로 보고한다(POS_RACE).

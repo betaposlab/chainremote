@@ -648,8 +648,11 @@ fn send_heartbeat(
         //   박힌 거래처는 리더기를 안 켜는 한 영영 빨갛게 남는다(2026-08-13 신부산).
         if crate::chainremote_van::is_on() && crate::chainremote_van::current_ok().is_none() {
             body["vanOk"] = serde_json::Value::Null;
-            body["vanGaveUp"] = false.into();
-            body["vanMissing"] = false.into();
+            // 고정값이 아니라 실제 상태를 싣는다. 보류(null)와 포기는 함께 설 수 없게 current_ok 가
+            //   막지만, 여기서 false 를 박아 두면 그 둘이 다시 어긋날 때 포기가 조용히 지워진다
+            //   (2026-12-08 테스트2 — 손을 놓은 관제가 '대기'로 보고됐다).
+            body["vanGaveUp"] = crate::chainremote_van::gave_up().into();
+            body["vanMissing"] = crate::chainremote_van::not_installed().into();
         }
         if let Some(ok) = crate::chainremote_van::current_ok() {
             body["vanOk"] = ok.into();
