@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# ChainRemote 릴리즈 원커맨드 — 3단계 배포 룰의 [1·3] 완전 자동, [2]는 명확히 안내.
+# ChainRemote 릴리즈 원커맨드 — 3단계 배포 룰 전부 자동.
 #
 #   실행 하나로: 윈컴 깨움(WoL) → 원격빌드(x64+ISCC) → 산출물 회수+sha검증
 #   → 발행(NAS + agent-push.json/latest.json + 영업 랜딩) 까지 사람 개입 0.
-#   유일하게 사람이 하는 것 = ②관리패널 [전체 일괄 푸시] 클릭(의도적 — 살아있는
-#   거래처 플릿 전체에 즉시 영향이라 마지막 방아쇠는 항상 사람, feedback_
-#   deploy_ai_runs_after_approval 의 대량조작 게이트와 동일 원칙). 스크립트가
-#   끝에 이 안내를 절대 놓치지 않게 큰 글씨로 출력한다.
+#   ★발행이 곧 배포다. agent 는 agent-push.json 의 auto_rollout 이 켜져 있으면 서버가 하트비트마다
+#   구버전 매장에 스스로 푸시를 잡는다(2026-07-20~) — [전체 일괄 푸시] 클릭은 필요 없다.
+#   그래서 사람 게이트는 이 스크립트를 돌리기 전의 승인이고, 실기기 검증이 남은 빌드는
+#   반드시 아래 AUTO_ROLLOUT=0 으로 내보낸다.
 #
 # 사용: ./deploy/release-full.sh agent ["릴리즈노트"]
 #
 # ★AUTO_ROLLOUT=0 을 앞에 붙이면 **스테이징만** 한다(agent 발행 한정).
 #   agent-push.json 에 auto_rollout 키가 없으면 서버는 켜진 것으로 보고, 발행 즉시
 #   구버전 온라인 거래처에 스스로 업데이트를 큐잉한다 — 사람 클릭을 안 기다린다.
-#   실기기 검증이 남은 빌드는 반드시 이걸 붙여 내보내고, 확인 뒤 같은 exe 로
-#   AUTO_ROLLOUT=1 재실행해 켠다(sha 가 같아 FORCE_REPUBLISH 불필요).
+#   실기기 검증이 남은 빌드는 반드시 이걸 붙여 내보내고, 확인 뒤 **같은 exe 로** 켠다:
+#     AUTO_ROLLOUT=1 NAS_HOST=chang@100.93.42.91 bash deploy/publish/publish-agent-push-meta.sh \
+#       dist/ChainRemote_Agent_Setup_v<VER>.exe "노트"     (sha 가 같아 업로드는 건너뛴다)
+#   ★이 스크립트를 다시 돌리면 **재빌드**된다 — 검증한 것과 배포한 것이 달라진다.
+#   ★그 경로는 패널 릴리즈 노트(releases)를 넣지 않는다 — 아래 [4.5/5] 의 INSERT 를 따로 돌릴 것.
 #     AUTO_ROLLOUT=0 ./deploy/release-full.sh agent "노트"
 #       ./deploy/release-full.sh hq    ["릴리즈노트"]
 
@@ -264,9 +267,13 @@ echo "════════════════════════�
 echo " ✅ $KIND v$VERSION — [1·3·4]단계 자동 완료"
 if [[ "$KIND" == "agent" ]]; then
 echo ""
-echo " ⚠️  남은 건 [2]단계 하나뿐 — 관리패널에서 직접 클릭하세요:"
-echo "    거래처 → [⬆ 전체 일괄 푸시] → [최신 가져오기](자동채움) → [일괄 푸시 시작]"
-echo "    (기존 거래처에 즉시 영향이라 이 클릭만은 항상 사람 몫입니다)"
+if [[ "${AUTO_ROLLOUT:-1}" == "0" ]]; then
+echo " ⚠️  스테이징만 했습니다 — 시험 기기 한 대에 [⬆ 푸시]로 검증한 뒤, 같은 exe 로"
+echo "    AUTO_ROLLOUT=1 NAS_HOST=chang@100.93.42.91 bash deploy/publish/publish-agent-push-meta.sh \\"
+echo "      dist/ChainRemote_Agent_Setup_v$VERSION.exe \"노트\"   (release-full.sh 재실행은 재빌드라 금지)"
+else
+echo " 자동 롤아웃 켜짐 — 손으로 누를 것 없음. 온라인 매장은 다음 보고 때 잡혀 1시간 안에 퍼집니다."
+fi
 else
 echo ""
 echo " HQ 는 각 머신이 24h 폴링/버튼으로 스스로 자동업뎃합니다 — 추가 조치 불필요."
