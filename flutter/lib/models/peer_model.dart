@@ -5,6 +5,18 @@ import 'platform_model.dart';
 // ignore: depend_on_referenced_packages
 import 'package:collection/collection.dart';
 
+/// 보고가 끊긴 것으로 보는 문턱 — 하트비트 10분 주기에 여유를 둔 값. crRzNoReplySince 와 같다.
+const Duration crReportStaleAfter = Duration(minutes: 15);
+
+/// 패널이 준 마지막 보고 시각(ISO)이 지금 기준으로 문턱보다 묵었나. 값이 없으면 false —
+///   한 번도 보고하지 않은 기기는 관제 칸이 이미 '대기'로 따로 그린다.
+bool crReportStaleAt(dynamic iso) {
+  if (iso is! String || iso.isEmpty) return false;
+  final hb = DateTime.tryParse(iso);
+  if (hb == null) return false;
+  return DateTime.now().difference(hb) >= crReportStaleAfter;
+}
+
 class Peer {
   final String id;
   String hash; // personal ab hash password
@@ -54,6 +66,10 @@ class Peer {
   //   판정은 crRzNoReplySince(peer) 로 — 꺼진 PC 의 옛 값에 속지 않게 보고 시각을 같이 본다.
   String rzNoReplySince;
   String lastHeartbeatAt;
+  // 이 목록을 받을 때 마지막 보고가 이미 묵어 있었나(crReportStaleAt). 받은 시각 기준으로 한 번 정한다 —
+  //   지금 시각으로 재면 목록을 다시 받지 않는 동안(탭 진입 때만 받는다) 멀쩡한 기기까지 전부
+  //   '알 수 없음'으로 바뀐다. 직렬화하지 않는다(다시 읽으면 그때 기준으로 다시 정한다).
+  bool reportStale;
   String vanWatch;
   String vanOk;
   String vanGaveUp;
@@ -96,6 +112,7 @@ class Peer {
         firewallDisarmError = json['firewallDisarmError'] ?? '',
         rzNoReplySince = json['rzNoReplySince'] ?? '',
         lastHeartbeatAt = json['lastHeartbeatAt'] ?? '',
+        reportStale = crReportStaleAt(json['lastHeartbeatAt']),
         vanWatch = json['vanWatch'] ?? '',
         vanOk = json['vanOk'] ?? '',
         vanGaveUp = json['vanGaveUp'] ?? '',
@@ -195,6 +212,7 @@ class Peer {
     this.firewallDisarmError = '',
     this.rzNoReplySince = '',
     this.lastHeartbeatAt = '',
+    this.reportStale = false,
     this.vanWatch = '',
     this.vanOk = '',
     this.vanGaveUp = '',

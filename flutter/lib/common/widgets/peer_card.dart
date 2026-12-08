@@ -189,12 +189,14 @@ CrBadge? crFirewallBadge(BuildContext context, Peer peer) {
   if (peer.firewallControl != 'Y') return null;
   final c = CrColors.of(context);
   final st = crFirewallState(peer);
+  // VAN 칸과 같은 규칙 — 꺼졌거나 보고가 끊겼으면 '해제됨'도 마지막 확인일 뿐이다(crVanLook).
+  final lead = crWatchUnknownLead(peer);
   return _crChip(context,
       icon: Icons.shield_outlined,
       label: null,
       bg: c.chipBg,
-      fg: st.pending ? c.warnFg : c.textSubtle,
-      tip: st.tip);
+      fg: (st.pending && lead == null) ? c.warnFg : c.textSubtle,
+      tip: lead == null ? st.tip : '$lead\n마지막으로 확인된 상태: ${st.tip}');
 }
 
 /// VAN 관제 상태 — 표시 문구·색·설명을 한 곳에서 정한다(배지와 표 열이 같은 판정을 쓴다).
@@ -258,17 +260,39 @@ CrVanState? crVanState(BuildContext context, Peer peer) {
 ///   카드결제가 되는지 안 되는지 아무도 모르는 상태를 "정상"이라고 말하는 셈이다.
 ///   색을 죽이고 "마지막 확인" 임을 문구로 밝힌다(숨기지는 않는다 — 값 자체는 진단에 쓴다).
 ///   표 칸은 처음에 이 처리가 빠져 꺼진 기기도 초록 'KSNET 정상'으로 남아 있었다(2026-11-26 확인).
+///   ★켜져 있어도 보고가 끊겼으면 똑같이 모른다. '온라인'은 접속 서버(hbbs) 기준이라 패널 보고가
+///   끊긴 PC 도 초록으로 뜨는데, 그 칸만 보고 어제 값을 오늘 상태로 읽었다(2026-12-08 테스트2:
+///   KSCAT 이 안 떴는데 전날 12:39 보고의 'KSNET 정상'이 그대로 보였다).
 ({Color bg, Color fg, String tip}) crVanLook(
     BuildContext context, Peer peer, CrVanState st) {
-  if (!peer.online) {
+  final lead = crWatchUnknownLead(peer);
+  if (lead != null) {
     final c = CrColors.of(context);
     return (
       bg: c.chipBg,
       fg: c.textSubtle,
-      tip: '기기가 꺼져 있어 지금 상태는 알 수 없습니다.\n마지막으로 확인된 상태: ${st.tip}',
+      tip: '$lead\n마지막으로 확인된 상태: ${st.tip}',
     );
   }
   return (bg: st.bg, fg: st.fg, tip: st.tip);
+}
+
+/// 관제 칸이 지금 상태를 말할 수 없을 때 그 까닭(툴팁 첫 줄). 말할 수 있으면 null.
+///   꺼져 있거나, 켜져 있어도 목록을 받을 때 이미 보고가 끊겨 있었다(Peer.reportStale).
+String? crWatchUnknownLead(Peer peer) {
+  if (!peer.online) return '기기가 꺼져 있어 지금 상태는 알 수 없습니다.';
+  if (peer.reportStale) {
+    return '켜져 있지만 ${crLastReportText(peer)} 뒤로 패널 보고가 없어 지금 상태는 알 수 없습니다.';
+  }
+  return null;
+}
+
+/// 마지막 보고 시각을 사람 말로 — "12/7 12:39". 못 읽으면 "한동안".
+String crLastReportText(Peer peer) {
+  final hb = DateTime.tryParse(peer.lastHeartbeatAt)?.toLocal();
+  if (hb == null) return '한동안';
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${hb.month}/${hb.day} ${two(hb.hour)}:${two(hb.minute)}';
 }
 
 CrBadge? crVanBadge(BuildContext context, Peer peer) {
@@ -916,9 +940,15 @@ class _PeerCardState extends State<_PeerCard>
     if (peer.firewallControl != 'Y') return _crMuted(context, '—');
     final c = CrColors.of(context);
     final st = crFirewallState(peer);
-    final fg = st.pending ? c.warnFg : c.okFg;
+    // 꺼졌거나 보고가 끊긴 기기는 흐리게 — VAN 칸과 같은 규칙(crVanLook).
+    final lead = crWatchUnknownLead(peer);
+    final fg = lead != null
+        ? c.textSubtle
+        : st.pending
+            ? c.warnFg
+            : c.okFg;
     return Tooltip(
-      message: st.tip,
+      message: lead == null ? st.tip : '$lead\n마지막으로 확인된 상태: ${st.tip}',
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(Icons.shield_outlined, size: 12, color: fg),
         const SizedBox(width: 3),

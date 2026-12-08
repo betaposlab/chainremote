@@ -1283,6 +1283,11 @@ void crFillFromPanel(List<Peer> peers) {
     if (p.diskTotal.isEmpty) p.diskTotal = c.diskTotal;
     if (p.tempBytes.isEmpty) p.tempBytes = c.tempBytes;
     if (p.firewallControl.isEmpty) p.firewallControl = c.firewallControl;
+    // 보고 시각도 같이 — 없으면 관제 칸이 끊긴 보고의 옛 값을 지금 상태처럼 그린다(crVanLook).
+    if (p.lastHeartbeatAt.isEmpty) {
+      p.lastHeartbeatAt = c.lastHeartbeatAt;
+      p.reportStale = c.reportStale;
+    }
     if (p.vanWatch.isEmpty) {
       p.vanWatch = c.vanWatch;
       // vanOk/GaveUp/Missing 은 vanWatch 와 한 묶음이다 — 따로 채우면 관제가 꺼진 거래처에
