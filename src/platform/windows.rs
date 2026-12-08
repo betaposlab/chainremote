@@ -539,6 +539,13 @@ extern "C" {
         token_pid: &mut DWORD,
         run_as_invoker: BOOL,
     ) -> HANDLE;
+    fn LaunchProcessWinAllowElevation(
+        cmd: *const u16,
+        session_id: DWORD,
+        show: BOOL,
+        token_pid: &mut DWORD,
+        elevation_tried: &mut BOOL,
+    ) -> HANDLE;
     fn GetSessionUserTokenWin(
         lphUserToken: LPHANDLE,
         dwSessionId: DWORD,
@@ -854,6 +861,51 @@ pub fn run_exe_in_session(
         );
     }
     Ok(None)
+}
+
+/// [ChainRemote] VAN 데몬 재실행 전용. 로그인 사용자 권한으로 띄우되, 그 프로그램이 관리자 권한을
+/// 요구해 거절되면(740) 같은 사용자의 관리자 토큰(UAC 연결 토큰)으로 다시 띄운다.
+/// 관리자 토큰으로 띄웠으면 `Ok(true)`. 판정 근거는 windows.cc 의 LaunchProcessWinAllowElevation 주석.
+///
+/// 명령줄·창 표시는 run_exe_in_session 과 같다 — 거절되지 않는 PC(UAC 꺼짐 등)에서는 종전과 똑같이
+/// 뜬다. 그 함수를 고치지 않고 따로 둔 것은 그쪽이 수락 카드·트레이처럼 우리 실행파일을 띄우는
+/// 길이기 때문이다. 거기서는 관리자 권한으로 넘어갈 일이 없어야 한다.
+pub fn run_exe_in_session_allow_elevation(
+    exe: &str,
+    arg: Vec<&str>,
+    session_id: DWORD,
+    show: bool,
+) -> ResultType<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    let cmd = format!("\"{}\" {}", exe, arg.join(" "),);
+    let wstr: Vec<u16> = std::ffi::OsStr::new(&cmd)
+        .encode_wide()
+        .chain(Some(0).into_iter())
+        .collect();
+    let mut token_pid = 0;
+    let mut elevation_tried: BOOL = FALSE;
+    let h = unsafe {
+        LaunchProcessWinAllowElevation(
+            wstr.as_ptr(),
+            session_id,
+            if show { TRUE } else { FALSE },
+            &mut token_pid,
+            &mut elevation_tried,
+        )
+    };
+    if h.is_null() {
+        // 오류 코드는 다른 호출이 덮기 전에 바로 읽는다.
+        let err = io::Error::last_os_error();
+        if token_pid == 0 {
+            bail!("세션 {} 에 {} 가 없어 띄울 수 없음", session_id, EXPLORER_EXE);
+        }
+        if elevation_tried != FALSE {
+            bail!("관리자 권한이 필요해(740) 관리자 토큰으로 다시 띄우려 했으나 실패: {}", err);
+        }
+        bail!("실행 실패: {}", err);
+    }
+    unsafe { CloseHandle(h) };
+    Ok(elevation_tried != FALSE)
 }
 
 #[tokio::main(flavor = "current_thread")]

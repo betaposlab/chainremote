@@ -717,16 +717,26 @@ fn cache_path_if_missing(d: &Daemon) {
 
 /// 사용자 세션에서 실행. 에이전트는 LocalSystem 서비스(세션0)라 그냥 spawn 하면 사용자
 /// 화면에 안 뜨고 트레이도 못 만든다. 활성 콘솔 세션을 찾아 그쪽에 띄운다.
+///
+/// ★KSCAT 은 관리자 권한을 요구한다(부팅 때 뜨는 관리자 권한 창이 그것이다). UAC 가 켜진 PC 에서
+///   사용자 토큰으로 띄우면 윈도우가 740 으로 거절한다 — 2026-12-08 테스트2 에서 KSCAT 을 끝내자
+///   세 번 모두 거절돼 '복구 실패'로 손을 놓았다. 그래서 거절될 때만 같은 사용자의 관리자 토큰으로
+///   다시 띄운다(사장님이 '예'를 눌렀을 때 받는 그 권한). 거절되지 않는 PC 는 종전과 같다.
 fn launch_in_user_session(exe: &str) -> bool {
     let sid = crate::platform::windows::get_current_session_id(false);
     if sid == u32::MAX {
         log::warn!("[chainremote_van] no active console session");
         return false;
     }
-    match crate::platform::windows::run_exe_in_session(exe, vec![], sid, false) {
-        Ok(_) => true,
+    match crate::platform::windows::run_exe_in_session_allow_elevation(exe, vec![], sid, false) {
+        Ok(elevated) => {
+            if elevated {
+                log::info!("[chainremote_van] 관리자 권한이 필요해(740) 관리자 토큰으로 띄웠다");
+            }
+            true
+        }
         Err(e) => {
-            log::warn!("[chainremote_van] run_exe_in_session failed: {}", e);
+            log::warn!("[chainremote_van] 띄우기 실패: {}", e);
             false
         }
     }

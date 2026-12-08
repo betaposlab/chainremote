@@ -314,6 +314,140 @@ extern "C"
         return LaunchProcessWinEx(cmd, dwSessionId, as_user, show, pDwTokenPid, FALSE);
     }
 
+    // [ChainRemote] 토큰 하나로 사용자 세션에 띄운다. 창 표시·환경 블록·생성 플래그는
+    //   LaunchProcessWinEx(as_user=TRUE, run_as_invoker=FALSE) 와 같다.
+    //   실패하면 NULL 이고 GetLastError 는 CreateProcessAsUserW 가 남긴 값 그대로다 — 뒷정리 호출이
+    //   덮지 않게 붙잡아 두었다가 되돌린다. 명령줄은 길이에 맞춘 버퍼에 담는다(MAX_PATH 고정 버퍼는
+    //   긴 경로에서 wcscpy_s 가 프로세스를 끝낸다).
+    static HANDLE LaunchWithUserToken(HANDLE hToken, LPCWSTR cmd, BOOL show)
+    {
+        STARTUPINFOW si;
+        ZeroMemory(&si, sizeof si);
+        si.cb = sizeof si;
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        if (show)
+        {
+            si.lpDesktop = (LPWSTR)L"winsta0\\default";
+            si.wShowWindow = SW_SHOW;
+        }
+        std::vector<wchar_t> buf(cmd, cmd + wcslen(cmd) + 1);
+        PROCESS_INFORMATION pi;
+        LPVOID lpEnvironment = NULL;
+        DWORD dwCreationFlags = DETACHED_PROCESS;
+        CreateEnvironmentBlock(&lpEnvironment, hToken, TRUE);
+        if (lpEnvironment)
+        {
+            dwCreationFlags |= CREATE_UNICODE_ENVIRONMENT;
+        }
+        HANDLE hProcess = NULL;
+        DWORD dwErr = ERROR_SUCCESS;
+        if (CreateProcessAsUserW(hToken, NULL, buf.data(), NULL, NULL, FALSE, dwCreationFlags, lpEnvironment, NULL, &si, &pi))
+        {
+            CloseHandle(pi.hThread);
+            hProcess = pi.hProcess;
+        }
+        else
+        {
+            dwErr = GetLastError();
+        }
+        if (lpEnvironment)
+            DestroyEnvironmentBlock(lpEnvironment);
+        if (hProcess == NULL)
+            SetLastError(dwErr);
+        return hProcess;
+    }
+
+    // [ChainRemote] UAC 로 나뉜 사용자 토큰에서 관리자 쪽(연결 토큰)을 1차 토큰으로 꺼낸다.
+    //   나뉘어 있지 않으면(UAC 꺼짐·표준 사용자) NULL 이고 GetLastError 는 ERROR_NO_SUCH_LOGON_SESSION —
+    //   연결 토큰이 없을 때 윈도우가 돌려주는 값과 같게 맞췄다.
+    static HANDLE GetLinkedAdminToken(HANDLE hToken, DWORD dwSessionId)
+    {
+        DWORD dwLen = 0;
+        TOKEN_ELEVATION_TYPE elevationType = TokenElevationTypeDefault;
+        if (!GetTokenInformation(hToken, TokenElevationType, &elevationType, sizeof elevationType, &dwLen))
+            return NULL;
+        if (elevationType != TokenElevationTypeLimited)
+        {
+            SetLastError(ERROR_NO_SUCH_LOGON_SESSION);
+            return NULL;
+        }
+        TOKEN_LINKED_TOKEN linked;
+        ZeroMemory(&linked, sizeof linked);
+        if (!GetTokenInformation(hToken, TokenLinkedToken, &linked, sizeof linked, &dwLen))
+            return NULL;
+        // LocalSystem(SeTcbPrivilege)에는 연결 토큰이 1차 토큰으로 오지만, 확실히 하려고 1차 토큰으로 복제한다.
+        HANDLE hAdmin = NULL;
+        BOOL ok = DuplicateTokenEx(linked.LinkedToken, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &hAdmin);
+        DWORD dwErr = ok ? ERROR_SUCCESS : GetLastError();
+        CloseHandle(linked.LinkedToken);
+        if (!ok)
+        {
+            SetLastError(dwErr);
+            return NULL;
+        }
+        // 연결 토큰도 같은 세션 번호를 갖고 나오는 것이 정상이다. 그래도 세션 0 에 뜨면 화면도
+        //   트레이도 없는 데몬이 되므로 확인하고, 다르면 맞추고, 못 맞추면 띄우지 않는다.
+        DWORD dwTokenSession = 0;
+        if (!GetTokenInformation(hAdmin, TokenSessionId, &dwTokenSession, sizeof dwTokenSession, &dwLen) ||
+            (dwTokenSession != dwSessionId &&
+             !SetTokenInformation(hAdmin, TokenSessionId, &dwSessionId, sizeof dwSessionId)))
+        {
+            dwErr = GetLastError();
+            CloseHandle(hAdmin);
+            SetLastError(dwErr);
+            return NULL;
+        }
+        return hAdmin;
+    }
+
+    // [ChainRemote] VAN 데몬 재실행 전용. 로그인 사용자 권한으로 띄우되, 그 프로그램이 관리자 권한을
+    //   요구해 거절되면(740, ERROR_ELEVATION_REQUIRED) 같은 사용자의 관리자 토큰으로 다시 띄운다.
+    //
+    //   관리자 계정이라도 UAC 가 켜져 있으면 explorer 의 토큰은 권한이 깎인 쪽이고, 관리자 쪽은
+    //   연결 토큰으로 따로 붙어 있다. 관리자 권한을 요구하는 프로그램(KSCAT)을 깎인 토큰으로
+    //   CreateProcessAsUser 하면 윈도우가 740 으로 거절한다 — 권한 상승 창은 ShellExecute 만 띄운다.
+    //   사장님이 그 창에서 '예'를 누르면 프로그램이 받는 것이 이 연결 토큰이다.
+    //   2026-12-08 테스트2: KSCAT 을 끝내자 관제가 세 번 다시 띄우려다 모두 거절돼 '복구 실패'.
+    //
+    //   판정을 여기서 하는 이유: 740 은 CreateProcessAsUserW 직후의 GetLastError 로만 확실히 잡힌다.
+    //   첫 시도가 거절되지 않으면(UAC 꺼진 PC 등) 종전 LaunchProcessWinEx 와 똑같이 띄운 것이다.
+    //   토큰이 나뉘어 있지 않으면 올리지 않는다 — 표준 사용자의 관리자 권한은 '예' 한 번으로 줄 수
+    //   있는 것이 아니다.
+    //
+    //   관리자 권한 창 없이 올리는 셈이지만, 같은 파일을 사장님이 부팅 때마다 '예'로 올리고 있다.
+    //   그래서 VAN 데몬 재실행에만 쓴다 — 수락 카드·트레이처럼 우리 실행파일을 띄우는 길에는 쓰지 않는다.
+    //
+    //   *pElevationTried: 740 을 받아 관리자 토큰으로 넘어갔으면 TRUE(성패 무관).
+    //   실패하면 NULL 이고 GetLastError 는 마지막으로 실패한 단계의 값이다.
+    HANDLE LaunchProcessWinAllowElevation(LPCWSTR cmd, DWORD dwSessionId, BOOL show, DWORD *pDwTokenPid, BOOL *pElevationTried)
+    {
+        *pElevationTried = FALSE;
+        HANDLE hToken = NULL;
+        if (!GetSessionUserTokenWin(&hToken, dwSessionId, TRUE, pDwTokenPid))
+            return NULL;
+        HANDLE hProcess = LaunchWithUserToken(hToken, cmd, show);
+        DWORD dwErr = hProcess ? ERROR_SUCCESS : GetLastError();
+        if (hProcess == NULL && dwErr == ERROR_ELEVATION_REQUIRED)
+        {
+            *pElevationTried = TRUE;
+            HANDLE hAdmin = GetLinkedAdminToken(hToken, dwSessionId);
+            if (hAdmin)
+            {
+                hProcess = LaunchWithUserToken(hAdmin, cmd, show);
+                dwErr = hProcess ? ERROR_SUCCESS : GetLastError();
+                CloseHandle(hAdmin);
+            }
+            else
+            {
+                dwErr = GetLastError();
+            }
+        }
+        CloseHandle(hToken);
+        if (hProcess == NULL)
+            SetLastError(dwErr);
+        return hProcess;
+    }
+
     // Switch the current thread to the specified desktop
     static bool
     switchToDesktop(HDESK desktop)
