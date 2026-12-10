@@ -43,12 +43,14 @@ tar -czf "$WORK/stack.tar.gz" -C "$STACK" docker-compose.yml .env 2>/dev/null ||
 #     새 판 실행파일(releases/*.exe·*.zip)은 뺀다 — 맥 빌드에서 다시 만들 수 있고, 판 하나가
 #     4MB 넘어 매일 묶음이 그만큼 커진다. 목록(.jws)·결과 기록·멈춤 표시는 작고 사고 때
 #     쓸모 있어 그대로 둔다(2026-11-27 체인2 요청).
+#     다 쓴 판을 옮겨 두는 releases.retired/ 도 같은 규칙이다. 처음 규칙이 releases/ 만 봐서
+#     옮긴 다음 날 묶음이 25만B 에서 2,400만B 로 불었다(2026-12-10).
 MEMBERS=(chainremote.sql hbbs-key.tar stack.tar.gz)
 C2NOTE="체인2 없음"
 if [ -d /opt/chainremote2/data ]; then
   rc=0
   tar -czf "$WORK/chain2-data.tar.gz" -C /opt/chainremote2 --warning=no-file-changed \
-    --exclude='data/releases/*.exe' --exclude='data/releases/*.zip' data || rc=$?
+    --exclude='data/releases*/*.exe' --exclude='data/releases*/*.zip' data || rc=$?
   if [ "$rc" -le 1 ]; then
     MEMBERS+=(chain2-data.tar.gz)
     C2NOTE="체인2 포함"
