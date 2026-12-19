@@ -96,6 +96,10 @@ class DesktopTabController {
   final state = DesktopTabState().obs;
   final DesktopTabType tabType;
 
+  // 다른 창에서 끌어 온 원격 탭이 이 창 탭 줄 위에 있다 — 놓으면 이 창에 합쳐진다.
+  //   끄는 쪽 창이 알려 준다(cr_tab_drag.dart). 탭 줄을 강조해 놓을 자리를 보여 준다.
+  final crDropHover = false.obs;
+
   /// index, key
   Function(int, String)? onRemoved;
   Function(String)? onSelected;
@@ -148,9 +152,18 @@ class DesktopTabController {
 
   /// For addTab, tabPage has not been initialized, set [callOnSelected] to false,
   /// and call [onSelected] at the end of initState
-  bool jumpTo(int index, {bool callOnSelected = true}) {
+  bool jumpTo(int index,
+      {bool callOnSelected = true, bool immediatePage = false}) {
     if (!isDesktop || index < 0) {
       return false;
+    }
+    // 이미 있는 탭을 고를 때는 페이지를 바로 넘길 수 있다. 아래의 100ms 지연은 막 추가된
+    // 탭의 페이지가 아직 없을 때를 위한 것이다(누르는 순간 내용이 보여야 하는 자리에서 쓴다).
+    if (immediatePage) {
+      final pc = state.value.pageController;
+      if (pc.hasClients && index < state.value.tabs.length) {
+        pc.jumpToPage(index);
+      }
     }
     state.update((val) {
       if (val != null) {
@@ -231,11 +244,14 @@ typedef TabBuilder = Widget Function(
 typedef TabMenuBuilder = Widget Function(String key);
 typedef LabelGetter = Rx<String> Function(String key);
 
-/// 탭을 탭 줄 밖으로 끌어다 놓았을 때 부른다. 두 값 모두 이 창 기준 논리 좌표다.
-/// [dropAt] 은 놓은 자리, [anchor] 는 새 창 왼쪽 위에서 끌던 탭의 잡은 점까지의 거리.
-/// 새 창 왼쪽 위를 `dropAt - anchor` 에 두면 새 창에서도 그 탭이 커서 밑에 온다.
-typedef TabDragOutCallback = void Function(
-    String key, Offset dropAt, Offset anchor);
+/// 원격 탭을 잡고 끌기 시작했을 때 부른다. 이후의 커서 추적(창이 따라오기·새 창으로
+/// 떼기·다른 창에 합치기)은 받는 쪽이 전역 포인터 경로로 맡는다 — 끄는 도중 이 탭이 다른
+/// 창으로 넘어가 이 위젯이 사라져도 끌기는 이어져야 해서다. 좌표는 이 창 기준 논리 좌표다.
+/// [anchor]: 이 탭 하나만 든 창이라면 그 창 왼쪽 위에서 잡은 점까지의 거리. 창 왼쪽 위를
+///   `커서 - anchor` 에 두면 그 창에서도 탭이 커서 밑에 온다.
+/// [barBottom]: 탭 줄 아래 끝. [viewSize]: 이 창의 크기.
+typedef TabDragStartCallback = void Function(
+    String key, int pointer, Offset anchor, double barBottom, Size viewSize);
 
 /// [_lastClickTime], help to handle double click
 int _lastClickTime = 0;
@@ -249,8 +265,8 @@ class DesktopTab extends StatefulWidget {
   final Widget Function(Widget pageView)? pageViewBuilder;
   // Right click tab menu
   final TabMenuBuilder? tabMenuBuilder;
-  // 탭을 끌어 밖에 놓기(새 창으로 떼기). null 이면 예전처럼 끌어도 아무 일 없음.
-  final TabDragOutCallback? onTabDragOut;
+  // 탭을 잡아 끌기(새 창으로 떼기·다른 창에 합치기). null 이면 예전처럼 끌어도 아무 일 없음.
+  final TabDragStartCallback? onTabDragStart;
   final Widget? tail;
   final Future<bool> Function()? onWindowCloseButton;
   final TabBuilder? tabBuilder;
@@ -276,7 +292,7 @@ class DesktopTab extends StatefulWidget {
     this.showClose = true,
     this.pageViewBuilder,
     this.tabMenuBuilder,
-    this.onTabDragOut,
+    this.onTabDragStart,
     this.tail,
     this.onWindowCloseButton,
     this.tabBuilder,
@@ -312,7 +328,7 @@ class _DesktopTabState extends State<DesktopTab>
   Widget Function(Widget pageView)? get pageViewBuilder =>
       widget.pageViewBuilder;
   TabMenuBuilder? get tabMenuBuilder => widget.tabMenuBuilder;
-  TabDragOutCallback? get onTabDragOut => widget.onTabDragOut;
+  TabDragStartCallback? get onTabDragStart => widget.onTabDragStart;
   Widget? get tail => widget.tail;
   Future<bool> Function()? get onWindowCloseButton =>
       widget.onWindowCloseButton;
@@ -602,7 +618,7 @@ class _DesktopTabState extends State<DesktopTab>
   }
 
   Widget _buildBar() {
-    return Row(
+    final bar = Row(
       children: [
         Expanded(
             child: GestureDetector(
@@ -680,7 +696,7 @@ class _DesktopTabState extends State<DesktopTab>
                               invisibleTabKeys: invisibleTabKeys,
                               tabBuilder: tabBuilder,
                               tabMenuBuilder: tabMenuBuilder,
-                              onTabDragOut: onTabDragOut,
+                              onTabDragStart: onTabDragStart,
                               labelGetter: labelGetter,
                               maxLabelWidth: maxLabelWidth,
                               selectedTabBackgroundColor:
@@ -689,6 +705,7 @@ class _DesktopTabState extends State<DesktopTab>
                                   unSelectedTabBackgroundColor,
                               selectedBorderColor: selectedBorderColor,
                             ))),
+                    _CrDropHint(hover: controller.crDropHover),
                   ],
                 ))),
         // hide simulated action buttons when we in compatible ui mode, because of reusing system title bar.
@@ -706,6 +723,51 @@ class _DesktopTabState extends State<DesktopTab>
         ).paddingOnly(left: 10)
       ],
     );
+    // 다른 창에서 끌어 온 탭이 이 탭 줄 위에 있으면 줄 전체를 강조한다. 줄 위에 덧칠만
+    // 하므로(foreground) 배치는 그대로다.
+    return Obx(() {
+      final hover = controller.crDropHover.value;
+      final fill = CrColors.of(context).accentFill;
+      return DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: hover
+            ? BoxDecoration(
+                color: fill.withOpacity(0.12),
+                border: Border.all(color: fill, width: 2),
+              )
+            : const BoxDecoration(),
+        child: bar,
+      );
+    });
+  }
+}
+
+/// 끌어 온 탭을 놓으면 이 창에 합쳐진다는 안내. 강조된 탭 줄 오른쪽 끝에 잠깐 붙는다.
+class _CrDropHint extends StatelessWidget {
+  final RxBool hover;
+
+  const _CrDropHint({required this.hover});
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final show = hover.value;
+      if (!show) return const SizedBox.shrink();
+      return IgnorePointer(
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: CrColors.of(context).accentFill,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: const Text(
+            '여기에 놓으면 이 창에 합칩니다',
+            style: TextStyle(fontSize: 12, color: Colors.white),
+          ),
+        ),
+      );
+    });
   }
 }
 
@@ -933,7 +995,7 @@ class _ListView extends StatelessWidget {
 
   final TabBuilder? tabBuilder;
   final TabMenuBuilder? tabMenuBuilder;
-  final TabDragOutCallback? onTabDragOut;
+  final TabDragStartCallback? onTabDragStart;
   final LabelGetter? labelGetter;
   final double? maxLabelWidth;
   final Color? selectedTabBackgroundColor;
@@ -947,7 +1009,7 @@ class _ListView extends StatelessWidget {
     required this.invisibleTabKeys,
     this.tabBuilder,
     this.tabMenuBuilder,
-    this.onTabDragOut,
+    this.onTabDragStart,
     this.labelGetter,
     this.maxLabelWidth,
     this.selectedTabBackgroundColor,
@@ -1017,6 +1079,14 @@ class _ListView extends StatelessWidget {
                       controller.jumpTo(index);
                       tab.onTap?.call();
                     },
+                    // 끌 수 있는 탭(원격 탭)은 크롬처럼 누르는 순간 그 탭을 보여 준다 —
+                    // 끌어서 떼어 낼 때 무엇을 들고 가는지 바로 보인다(12-19 Chang).
+                    onPress: onTabDragStart == null
+                        ? null
+                        : () {
+                            controller.jumpTo(index, immediatePage: true);
+                            tab.onTap?.call();
+                          },
                     tabBuilder: tabBuilder,
                     tabMenuBuilder: tabMenuBuilder,
                     maxLabelWidth: maxLabelWidth,
@@ -1026,12 +1096,11 @@ class _ListView extends StatelessWidget {
                     selectedBorderColor: selectedBorderColor,
                   ),
                 );
-                if (onTabDragOut != null) {
-                  return _CrDetachableTab(
+                final dragStart = onTabDragStart;
+                if (dragStart != null) {
+                  return _CrDraggableTab(
                     tabKey: tab.key,
-                    label: label,
-                    canDetach: state.value.tabs.length > 1,
-                    onDragOut: onTabDragOut!,
+                    onDragStart: dragStart,
                     child: child,
                   );
                 }
@@ -1043,175 +1112,69 @@ class _ListView extends StatelessWidget {
   }
 }
 
-/// 탭을 끌어 탭 줄 밖에 놓으면 그 거래처를 새 창으로 뗀다(크롬 탭처럼, 2026-12-19 Chang).
+/// 원격 탭을 잡아 끌 수 있게 한다(크롬 탭처럼, 2026-12-19 Chang).
 ///
-/// 탭 줄 근처에서 끄는 건 예전처럼 아무 일도 하지 않는다. 탭이 끌기를 먼저 잡아
-/// 창이 따라 움직이지 않게 하던 자리(위의 빈 onPanStart)를 그대로 이어받는다.
-/// 탭이 하나뿐이면 뗄 것이 없으니 끌기만 잡고 끝낸다.
-class _CrDetachableTab extends StatefulWidget {
+/// 여기서는 "이 탭을 잡고 끌기 시작했다"만 알린다. 창이 커서를 따라오게 하는 일, 새 창으로
+/// 떼는 일, 다른 창에 합치는 일은 원격 탭 화면이 맡는다(cr_tab_drag.dart).
+/// 탭이 끌기를 먼저 잡아 창이 통째로 끌려가지 않게 하던 자리(아래의 빈 onPanStart)를
+/// 그대로 이어받는다.
+class _CrDraggableTab extends StatefulWidget {
   final String tabKey;
-  final Rx<String> label;
-  final bool canDetach;
-  final TabDragOutCallback onDragOut;
+  final TabDragStartCallback onDragStart;
   final Widget child;
 
-  const _CrDetachableTab({
+  const _CrDraggableTab({
     required this.tabKey,
-    required this.label,
-    required this.canDetach,
-    required this.onDragOut,
+    required this.onDragStart,
     required this.child,
   });
 
   @override
-  State<_CrDetachableTab> createState() => _CrDetachableTabState();
+  State<_CrDraggableTab> createState() => _CrDraggableTabState();
 }
 
-class _CrDetachableTabState extends State<_CrDetachableTab> {
-  // 탭 줄 아래로 이만큼은 내려와야 떼기로 본다. 탭을 누르다 손이 조금 끌린 것까지
-  // 떼어 버리면 안 된다.
-  static const double _kDetachDistance = 40;
+class _CrDraggableTabState extends State<_CrDraggableTab> {
+  // 이 탭을 누른 포인터. 끌기(pan)는 왼쪽 버튼으로 누른 것만 시작되므로 여기서 따로 거르지
+  // 않는다 — 오른쪽 버튼은 탭 메뉴로 가고 끌기가 시작되지 않는다.
+  int? _pointer;
 
-  bool _dragging = false;
-  Offset _anchor = Offset.zero;
-  double _barBottom = 0;
-  final ValueNotifier<Offset> _pos = ValueNotifier(Offset.zero);
-  final ValueNotifier<bool> _out = ValueNotifier(false);
-  OverlayEntry? _ghost;
-
-  bool _isOut(Offset p) {
-    final size = MediaQuery.of(context).size;
-    if (p.dx < 0 || p.dy < 0 || p.dx > size.width || p.dy > size.height) {
-      return true;
-    }
-    return p.dy > _barBottom + _kDetachDistance;
+  void _onDown(PointerDownEvent e) {
+    _pointer = e.pointer;
   }
 
   void _onStart(DragStartDetails d) {
-    if (!widget.canDetach) return;
+    final pointer = _pointer;
+    if (pointer == null) {
+      crTabDragTrace('끌기 시작을 받았지만 누른 포인터를 모름 — 무시');
+      return;
+    }
     final box = context.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return;
     final tabTopLeft = box.localToGlobal(Offset.zero);
-    // 새 창에는 이 탭 하나만 있으니 탭 목록의 맨 앞에 놓인다. 그 자리를 기준으로 잡아야
-    // 새 창에서도 잡은 점이 커서 밑에 온다(목록이 스크롤돼 있어도 시작점은 같다).
+    // 떼어 낸 창에는 이 탭 하나만 있으니 탭 목록의 맨 앞에 놓인다. 그 자리를 기준으로
+    // 잡아야 새 창에서도 잡은 점이 커서 밑에 온다(목록이 스크롤돼 있어도 시작점은 같다).
     final list = Scrollable.maybeOf(context)?.context.findRenderObject();
     final listLeft = list is RenderBox && list.hasSize
         ? list.localToGlobal(Offset.zero).dx
         : tabTopLeft.dx;
     final grab = d.globalPosition - tabTopLeft;
-    _anchor = Offset(listLeft + grab.dx, tabTopLeft.dy + grab.dy);
-    _barBottom = tabTopLeft.dy + box.size.height;
-    _pos.value = d.globalPosition;
-    _out.value = false;
-    _dragging = true;
-    _showGhost();
-  }
-
-  void _onUpdate(DragUpdateDetails d) {
-    if (!_dragging) return;
-    _pos.value = d.globalPosition;
-    _out.value = _isOut(d.globalPosition);
-  }
-
-  void _onEnd(DragEndDetails d) {
-    if (!_dragging) return;
-    _dragging = false;
-    _hideGhost();
-    final dropAt = _pos.value;
-    if (_isOut(dropAt)) {
-      widget.onDragOut(widget.tabKey, dropAt, _anchor);
-    }
-  }
-
-  void _onCancel() {
-    _dragging = false;
-    _hideGhost();
-  }
-
-  // 창 안에서 끄는 동안 커서 옆에 '놓으면 새 창으로' 표시를 띄운다. 창 밖으로 나가면
-  // 그릴 수 없지만, 거기까지 끌었다면 무엇을 하는지 이미 안다.
-  void _showGhost() {
-    _hideGhost();
-    final overlay = Overlay.maybeOf(context, rootOverlay: true);
-    if (overlay == null) return;
-    final label = widget.label.value;
-    _ghost = OverlayEntry(
-      builder: (context) => ValueListenableBuilder<Offset>(
-        valueListenable: _pos,
-        builder: (context, p, _) => Positioned(
-          left: p.dx + 14,
-          top: p.dy + 14,
-          child: IgnorePointer(
-            child: ValueListenableBuilder<bool>(
-              valueListenable: _out,
-              builder: (context, out, _) =>
-                  out ? _ghostChip(context, label) : const SizedBox.shrink(),
-            ),
-          ),
-        ),
-      ),
+    widget.onDragStart(
+      widget.tabKey,
+      pointer,
+      Offset(listLeft + grab.dx, tabTopLeft.dy + grab.dy),
+      tabTopLeft.dy + box.size.height,
+      MediaQuery.of(context).size,
     );
-    overlay.insert(_ghost!);
-  }
-
-  Widget _ghostChip(BuildContext context, String label) {
-    final theme = Theme.of(context);
-    return Material(
-      elevation: 6,
-      color: theme.cardColor,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: MyTheme.accent),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.open_in_new, size: 15, color: MyTheme.accent),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 200),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              '놓으면 새 창으로',
-              style: TextStyle(fontSize: 12, color: MyTheme.accent),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _hideGhost() {
-    _ghost?.remove();
-    _ghost = null;
-  }
-
-  @override
-  void dispose() {
-    _hideGhost();
-    _pos.dispose();
-    _out.dispose();
-    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onPanStart: _onStart,
-      onPanUpdate: _onUpdate,
-      onPanEnd: _onEnd,
-      onPanCancel: _onCancel,
-      child: widget.child,
+    return Listener(
+      onPointerDown: _onDown,
+      child: GestureDetector(
+        onPanStart: _onStart,
+        child: widget.child,
+      ),
     );
   }
 }
@@ -1227,6 +1190,8 @@ class _Tab extends StatefulWidget {
   final int selected;
   final Function() onClose;
   final Function() onTap;
+  // 마우스 왼쪽 버튼을 누르는 순간 이 탭을 고른다(null 이면 종전대로 손을 뗄 때).
+  final VoidCallback? onPress;
   final TabBuilder? tabBuilder;
   final TabMenuBuilder? tabMenuBuilder;
   final double? maxLabelWidth;
@@ -1248,6 +1213,7 @@ class _Tab extends StatefulWidget {
     required this.selected,
     required this.onClose,
     required this.onTap,
+    this.onPress,
     this.maxLabelWidth,
     this.selectedTabBackgroundColor,
     this.unSelectedTabBackgroundColor,
@@ -1260,6 +1226,21 @@ class _Tab extends StatefulWidget {
 
 class _TabState extends State<_Tab> with RestorationMixin {
   final RestorableBool restoreHover = RestorableBool(false);
+  // 닫기 버튼을 누른 포인터. 닫기 버튼 쪽이 먼저 받으므로(더 안쪽) 탭 전체가 받을 때 가른다.
+  int? _closePointer;
+
+  void _onPointerDown(PointerDownEvent e) {
+    final onCloseButton = _closePointer == e.pointer;
+    _closePointer = null;
+    final onPress = widget.onPress;
+    // 크롬처럼 닫기 버튼을 누를 때는 탭을 고르지 않는다.
+    if (onPress == null || onCloseButton) return;
+    if (e.kind != ui.PointerDeviceKind.mouse || e.buttons != kPrimaryButton) {
+      return;
+    }
+    if (widget.index == widget.selected) return;
+    onPress();
+  }
 
   Widget _buildTabContent() {
     bool showIcon =
@@ -1340,57 +1321,63 @@ class _TabState extends State<_Tab> with RestorationMixin {
     bool showDivider =
         widget.index != widget.selected - 1 && widget.index != widget.selected;
     RxBool hover = restoreHover.value.obs;
-    return Ink(
-      child: InkWell(
-        onHover: (value) {
-          hover.value = value;
-          restoreHover.value = value;
-        },
-        onTap: () => widget.onTap(),
-        child: Container(
-            decoration: isSelected && widget.selectedBorderColor != null
-                ? BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: widget.selectedBorderColor!,
-                        width: 1,
+    return Listener(
+      onPointerDown: _onPointerDown,
+      child: Ink(
+        child: InkWell(
+          onHover: (value) {
+            hover.value = value;
+            restoreHover.value = value;
+          },
+          onTap: () => widget.onTap(),
+          child: Container(
+              decoration: isSelected && widget.selectedBorderColor != null
+                  ? BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: widget.selectedBorderColor!,
+                          width: 1,
+                        ),
                       ),
-                    ),
-                  )
-                : null,
-            child: Container(
-              color: isSelected
-                  ? widget.selectedTabBackgroundColor
-                  : widget.unSelectedTabBackgroundColor,
-              child: Row(
-                children: [
-                  SizedBox(
-                      // _kTabBarHeight also displays normally
-                      height: _showTabBarBottomDivider(widget.tabType)
-                          ? _kTabBarHeight - 1
-                          : _kTabBarHeight,
-                      child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            _buildTabContent(),
-                            Obx((() => _CloseButton(
-                                  visible: hover.value && widget.closable,
-                                  tabSelected: isSelected,
-                                  onClose: () => widget.onClose(),
-                                )))
-                          ])).paddingOnly(left: 10, right: 5),
-                  Offstage(
-                    offstage: !showDivider,
-                    child: VerticalDivider(
-                      width: 1,
-                      indent: _kDividerIndent,
-                      endIndent: _kDividerIndent,
-                      color: MyTheme.tabbar(context).dividerColor,
-                    ),
-                  )
-                ],
-              ),
-            )),
+                    )
+                  : null,
+              child: Container(
+                color: isSelected
+                    ? widget.selectedTabBackgroundColor
+                    : widget.unSelectedTabBackgroundColor,
+                child: Row(
+                  children: [
+                    SizedBox(
+                        // _kTabBarHeight also displays normally
+                        height: _showTabBarBottomDivider(widget.tabType)
+                            ? _kTabBarHeight - 1
+                            : _kTabBarHeight,
+                        child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              _buildTabContent(),
+                              Listener(
+                                onPointerDown: (e) => _closePointer = e.pointer,
+                                child: Obx((() => _CloseButton(
+                                      visible: hover.value && widget.closable,
+                                      tabSelected: isSelected,
+                                      onClose: () => widget.onClose(),
+                                    ))),
+                              )
+                            ])).paddingOnly(left: 10, right: 5),
+                    Offstage(
+                      offstage: !showDivider,
+                      child: VerticalDivider(
+                        width: 1,
+                        indent: _kDividerIndent,
+                        endIndent: _kDividerIndent,
+                        color: MyTheme.tabbar(context).dividerColor,
+                      ),
+                    )
+                  ],
+                ),
+              )),
+        ),
       ),
     );
   }

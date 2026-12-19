@@ -3079,6 +3079,9 @@ pub enum MediaData {
     AudioFormat(AudioFormat),
     Reset,
     RecordScreen(bool),
+    // Hand the last decoded frame to the renderer again, e.g. after the view of this
+    // session moved to another window and its new texture is still empty.
+    Redraw,
 }
 
 pub type MediaSender = mpsc::Sender<MediaData>;
@@ -3113,6 +3116,8 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
+        // The display whose frame `handler.rgb` holds and can be drawn again (pixel buffer only).
+        let mut redrawable: Option<usize> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
@@ -3162,6 +3167,7 @@ pub fn start_video_thread<F, T>(
                                         handler.texture.texture,
                                         pixelbuffer,
                                     );
+                                    redrawable = if pixelbuffer { Some(display) } else { None };
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {
@@ -3180,6 +3186,7 @@ pub fn start_video_thread<F, T>(
                                     );
                                 }
                                 Err(e) => {
+                                    redrawable = None;
                                     // This is a simple workaround.
                                     //
                                     // I only see the following error:
@@ -3220,8 +3227,16 @@ pub fn start_video_thread<F, T>(
                         }
                     }
                     MediaData::Reset => {
+                        redrawable = None;
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
+                        }
+                    }
+                    MediaData::Redraw => {
+                        if let (Some(display), Some(handler)) = (redrawable, video_handler.as_mut())
+                        {
+                            log::info!("redraw the last frame of display #{display}");
+                            video_callback(display, &mut handler.rgb, std::ptr::null_mut(), true);
                         }
                     }
                     MediaData::RecordScreen(start) => {
@@ -4037,6 +4052,8 @@ pub enum Data {
     NewVoiceCall,
     CloseVoiceCall,
     ResetDecoder(Option<usize>),
+    // Ask the video threads to draw their last frame again (None = all displays).
+    RedrawVideo(Option<usize>),
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
     // ChainRemote: 파일매니저 붙여넣기(같은 쪽 내부 복사/이동) — (act_id, src, dst, is_move, is_remote)

@@ -80,6 +80,17 @@ const String kWindowEventSetFullscreen = "set_fullscreen";
 const String kWindowEventMoveTabToNewWindow = "move_tab_to_new_window";
 // 탭을 끌어 뗀 새 창의 자리(l·t·w·h). 새 창 만들 때의 인자 안에 실린다.
 const String kCrDetachFrameParam = "cr_detach_frame";
+// 원격 탭 끌기(크롬 탭처럼 떼기·합치기, cr_tab_drag.dart)가 창끼리 주고받는 메시지.
+// 메인 창에: 놓을 수 있는 원격 창 목록 / 탭을 다른 원격 창으로 옮기기
+const String kWindowEventCrTabDropTargets = "cr_tab_drop_targets";
+const String kWindowEventCrMoveTabToWindow = "cr_move_tab_to_window";
+// 원격 창에: 내 탭 줄 자리 알려 주기 / 커서 따라 움직이기 / 끌기 끝 /
+//   탭 줄 강조 켜고 끄기 / 그 탭을 다시 옮겨도 되는지(화면 자료를 다 받았는지)
+const String kWindowEventCrTabStripInfo = "cr_tab_strip_info";
+const String kWindowEventCrFollow = "cr_follow";
+const String kWindowEventCrFollowEnd = "cr_follow_end";
+const String kWindowEventCrDropHover = "cr_drop_hover";
+const String kWindowEventCrTabReady = "cr_tab_ready";
 const String kWindowEventGetCachedSessionData = "get_cached_session_data";
 const String kWindowEventOpenMonitorSession = "open_monitor_session";
 

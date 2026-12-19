@@ -840,6 +840,33 @@ abstract class Rustdesk {
 
   FlutterRustBridgeTaskConstMeta get kMainSetCursorPositionConstMeta;
 
+  /// 마우스 커서의 화면 좌표를 "x,y" 로 준다. 못 읽으면 빈 문자열.
+  ///
+  /// 원격 탭을 끌어 창을 옮길 때 기준점으로 쓴다. 창이 커서를 따라 움직이는 동안에는
+  /// 창 기준 좌표가 매번 달라져서, 창 위치와 무관한 운영체제 커서 값이 필요하다.
+  /// - macOS: 주 화면 왼쪽 위가 원점인 전역 좌표(포인트)
+  /// - Windows: 가상 화면 좌표(물리 픽셀)
+  String mainGetCursorPosition({dynamic hint});
+
+  FlutterRustBridgeTaskConstMeta get kMainGetCursorPositionConstMeta;
+
+  /// 화면 점 (x, y) 에 걸친 창들을 겹친 순서(앞에서부터)로 JSON 배열로 준다.
+  /// 각 항목: `l,t,r,b`(창 자리) · `me`(이 앱의 창인지) · `o`(주인 — 기록용 이름).
+  ///
+  /// 원격 탭을 끌어 다른 원격 창 탭 줄에 놓을 때, 그 탭 줄이 다른 창(홈 창·다른 프로그램)에
+  /// 가려 있지 않은지 가린다. 가려진 탭 줄에 합치면 사용자 눈에는 탭이 사라진 것으로 보인다.
+  /// 좌표는 [main_get_cursor_position] 과 같은 OS 단위 그대로다. 못 읽는 OS 는 빈 문자열.
+  String mainWindowStackAt(
+      {required double x, required double y, dynamic hint});
+
+  FlutterRustBridgeTaskConstMeta get kMainWindowStackAtConstMeta;
+
+  /// 화면(다트) 쪽 동작을 앱 기록 파일에 남긴다. 릴리즈 빌드의 다트 출력은 어디에도 남지 않아서,
+  /// 창 여러 개가 얽혀 조용히 실패하기 쉬운 동작(원격 탭 끌기)은 갈래마다 이걸로 남긴다.
+  void mainLogUi({required String tag, required String msg, dynamic hint});
+
+  FlutterRustBridgeTaskConstMeta get kMainLogUiConstMeta;
+
   /// Clip cursor to a rectangle (for pointer lock).
   ///
   /// When `enable` is true, the cursor is clipped to the rectangle defined by
@@ -1443,6 +1470,12 @@ abstract class Rustdesk {
 
   FlutterRustBridgeTaskConstMeta
       get kSessionRegisterPixelbufferTextureConstMeta;
+
+  /// A window that took over a live session (a tab moved to another window) shows the last
+  /// frame right away instead of an empty view until the peer sends a new frame.
+  void sessionRedrawLastFrame({required UuidValue sessionId, dynamic hint});
+
+  FlutterRustBridgeTaskConstMeta get kSessionRedrawLastFrameConstMeta;
 
   void sessionRegisterGpuTexture(
       {required UuidValue sessionId,
@@ -4955,6 +4988,59 @@ class RustdeskImpl implements Rustdesk {
         argNames: ["x", "y"],
       );
 
+  String mainGetCursorPosition({dynamic hint}) {
+    return _platform.executeSync(FlutterRustBridgeSyncTask(
+      callFfi: () => _platform.inner.wire_main_get_cursor_position(),
+      parseSuccessData: _wire2api_String,
+      constMeta: kMainGetCursorPositionConstMeta,
+      argValues: [],
+      hint: hint,
+    ));
+  }
+
+  FlutterRustBridgeTaskConstMeta get kMainGetCursorPositionConstMeta =>
+      const FlutterRustBridgeTaskConstMeta(
+        debugName: "main_get_cursor_position",
+        argNames: [],
+      );
+
+  String mainWindowStackAt(
+      {required double x, required double y, dynamic hint}) {
+    var arg0 = api2wire_f64(x);
+    var arg1 = api2wire_f64(y);
+    return _platform.executeSync(FlutterRustBridgeSyncTask(
+      callFfi: () => _platform.inner.wire_main_window_stack_at(arg0, arg1),
+      parseSuccessData: _wire2api_String,
+      constMeta: kMainWindowStackAtConstMeta,
+      argValues: [x, y],
+      hint: hint,
+    ));
+  }
+
+  FlutterRustBridgeTaskConstMeta get kMainWindowStackAtConstMeta =>
+      const FlutterRustBridgeTaskConstMeta(
+        debugName: "main_window_stack_at",
+        argNames: ["x", "y"],
+      );
+
+  void mainLogUi({required String tag, required String msg, dynamic hint}) {
+    var arg0 = _platform.api2wire_String(tag);
+    var arg1 = _platform.api2wire_String(msg);
+    return _platform.executeSync(FlutterRustBridgeSyncTask(
+      callFfi: () => _platform.inner.wire_main_log_ui(arg0, arg1),
+      parseSuccessData: _wire2api_unit,
+      constMeta: kMainLogUiConstMeta,
+      argValues: [tag, msg],
+      hint: hint,
+    ));
+  }
+
+  FlutterRustBridgeTaskConstMeta get kMainLogUiConstMeta =>
+      const FlutterRustBridgeTaskConstMeta(
+        debugName: "main_log_ui",
+        argNames: ["tag", "msg"],
+      );
+
   bool mainClipCursor(
       {required int left,
       required int top,
@@ -7021,6 +7107,23 @@ class RustdeskImpl implements Rustdesk {
             debugName: "session_register_pixelbuffer_texture",
             argNames: ["sessionId", "display", "ptr"],
           );
+
+  void sessionRedrawLastFrame({required UuidValue sessionId, dynamic hint}) {
+    var arg0 = _platform.api2wire_Uuid(sessionId);
+    return _platform.executeSync(FlutterRustBridgeSyncTask(
+      callFfi: () => _platform.inner.wire_session_redraw_last_frame(arg0),
+      parseSuccessData: _wire2api_unit,
+      constMeta: kSessionRedrawLastFrameConstMeta,
+      argValues: [sessionId],
+      hint: hint,
+    ));
+  }
+
+  FlutterRustBridgeTaskConstMeta get kSessionRedrawLastFrameConstMeta =>
+      const FlutterRustBridgeTaskConstMeta(
+        debugName: "session_redraw_last_frame",
+        argNames: ["sessionId"],
+      );
 
   void sessionRegisterGpuTexture(
       {required UuidValue sessionId,
@@ -12081,6 +12184,50 @@ class RustdeskWire implements FlutterRustBridgeWireBase {
   late final _wire_main_set_cursor_position = _wire_main_set_cursor_positionPtr
       .asFunction<WireSyncReturn Function(int, int)>();
 
+  WireSyncReturn wire_main_get_cursor_position() {
+    return _wire_main_get_cursor_position();
+  }
+
+  late final _wire_main_get_cursor_positionPtr =
+      _lookup<ffi.NativeFunction<WireSyncReturn Function()>>(
+          'wire_main_get_cursor_position');
+  late final _wire_main_get_cursor_position =
+      _wire_main_get_cursor_positionPtr.asFunction<WireSyncReturn Function()>();
+
+  WireSyncReturn wire_main_window_stack_at(
+    double x,
+    double y,
+  ) {
+    return _wire_main_window_stack_at(
+      x,
+      y,
+    );
+  }
+
+  late final _wire_main_window_stack_atPtr = _lookup<
+          ffi.NativeFunction<WireSyncReturn Function(ffi.Double, ffi.Double)>>(
+      'wire_main_window_stack_at');
+  late final _wire_main_window_stack_at = _wire_main_window_stack_atPtr
+      .asFunction<WireSyncReturn Function(double, double)>();
+
+  WireSyncReturn wire_main_log_ui(
+    ffi.Pointer<wire_uint_8_list> tag,
+    ffi.Pointer<wire_uint_8_list> msg,
+  ) {
+    return _wire_main_log_ui(
+      tag,
+      msg,
+    );
+  }
+
+  late final _wire_main_log_uiPtr = _lookup<
+      ffi.NativeFunction<
+          WireSyncReturn Function(ffi.Pointer<wire_uint_8_list>,
+              ffi.Pointer<wire_uint_8_list>)>>('wire_main_log_ui');
+  late final _wire_main_log_ui = _wire_main_log_uiPtr.asFunction<
+      WireSyncReturn Function(
+          ffi.Pointer<wire_uint_8_list>, ffi.Pointer<wire_uint_8_list>)>();
+
   WireSyncReturn wire_main_clip_cursor(
     int left,
     int top,
@@ -14006,6 +14153,22 @@ class RustdeskWire implements FlutterRustBridgeWireBase {
   late final _wire_session_register_pixelbuffer_texture =
       _wire_session_register_pixelbuffer_texturePtr.asFunction<
           WireSyncReturn Function(ffi.Pointer<wire_uint_8_list>, int, int)>();
+
+  WireSyncReturn wire_session_redraw_last_frame(
+    ffi.Pointer<wire_uint_8_list> session_id,
+  ) {
+    return _wire_session_redraw_last_frame(
+      session_id,
+    );
+  }
+
+  late final _wire_session_redraw_last_framePtr = _lookup<
+          ffi.NativeFunction<
+              WireSyncReturn Function(ffi.Pointer<wire_uint_8_list>)>>(
+      'wire_session_redraw_last_frame');
+  late final _wire_session_redraw_last_frame =
+      _wire_session_redraw_last_framePtr
+          .asFunction<WireSyncReturn Function(ffi.Pointer<wire_uint_8_list>)>();
 
   WireSyncReturn wire_session_register_gpu_texture(
     ffi.Pointer<wire_uint_8_list> session_id,

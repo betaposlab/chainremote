@@ -3869,44 +3869,154 @@ parseParamScreenRect(Map<String, dynamic> params) {
   return screenRect;
 }
 
-// ── 탭을 끌어 새 창으로 떼기(2026-12-19) ──────────────────────────────────────────
+// ── 원격 탭을 끌어 새 창으로 떼기·다른 창에 합치기(2026-12-19) ───────────────────────
 // 좌표는 전부 window_size 기준으로만 다룬다(맥=포인트, 윈도우=물리 픽셀). 창 관리 플러그인
 // (desktop_multi_window)의 getFrame/setFrame 은 맥에서 '지금 키 창이 있는 화면' 높이로
 // 위아래를 뒤집고, window_size 는 '모든 화면의 맨 위'로 뒤집는다. 외장 모니터를 쓰면 둘이
-// 어긋나므로 섞으면 새 창이 엉뚱한 높이에 뜬다. 읽기·쓰기·화면 목록을 한쪽으로 맞춘다.
+// 어긋나므로 섞으면 창이 엉뚱한 높이에 뜬다. 읽기·쓰기·화면 목록을 한쪽으로 맞춘다.
 
-/// 끌어 놓은 자리에 맞춘 새 창의 자리. 떼는 쪽 창에서 부른다.
-/// [dropAt]·[anchor] 는 이 창 기준 논리 좌표([TabDragOutCallback] 참고).
-/// 창 크기는 지금 창과 같게 두되, 놓은 자리가 있는 화면 안에 다 들어오게 줄이고 옮긴다.
-/// 맥·윈도우가 아니면(혹은 창 정보를 못 읽으면) null — 예전처럼 저장된 위치로 연다.
-Future<Rect?> crDetachFrameFor(Offset dropAt, Offset anchor) async {
+/// 이 창 자리를 탭 끌기가 이미 정했다(커서를 따라 옮겼다). 그러면 새 창의 처음 자리 잡기
+/// (저장된 위치 복원·떼기 자리)는 건너뛴다 — 창이 뜨는 사이 끌기가 끝나면, 늦게 도는 처음
+/// 자리 잡기가 창을 끌기 전 자리로 되돌린다. 숨겨 두었던 창을 다시 쓸 때 지운다.
+bool crPlacedByDrag = false;
+
+/// 운영체제 커서 위치(window_size 좌표). 못 읽으면 null.
+/// 맥의 원시 값은 주 화면 왼쪽 위가 원점(CG 전역 좌표)이다. window_size 는 '모든 화면의
+/// 맨 위'가 원점이라, 주 화면(화면 목록의 첫째)의 top 만큼 내려 맞춘다.
+Offset? crCursorPosition(List<window_size.Screen> screens) {
   if (!isMacOS && !isWindows) return null;
   try {
-    final info = await window_size.getWindowInfo();
-    final scale = isWindows ? info.scaleFactor : 1.0;
-    final src = info.frame;
-    final drop = src.topLeft + dropAt * scale;
-    final target = (src.topLeft + (dropAt - anchor) * scale) & src.size;
-    Rect? area;
-    for (final s in await window_size.getScreenList()) {
-      if (s.frame.contains(drop)) {
-        area = s.visibleFrame;
-        break;
-      }
+    final parts = bind.mainGetCursorPosition().split(',');
+    if (parts.length != 2) return null;
+    final x = double.tryParse(parts[0]);
+    final y = double.tryParse(parts[1]);
+    if (x == null || y == null) return null;
+    if (isMacOS) {
+      final top = screens.isEmpty ? 0.0 : screens.first.frame.top;
+      return Offset(x, y + top);
     }
-    area ??= info.screen?.visibleFrame;
-    if (area == null || area.isEmpty) return target;
-    final w = min(target.width, area.width);
-    final h = min(target.height, area.height);
-    return Rect.fromLTWH(
-      target.left.clamp(area.left, area.right - w).toDouble(),
-      target.top.clamp(area.top, area.bottom - h).toDouble(),
-      w,
-      h,
-    );
+    return Offset(x, y);
   } catch (e) {
-    debugPrint('crDetachFrameFor: $e');
+    debugPrint('crCursorPosition: $e');
     return null;
+  }
+}
+
+/// 운영체제가 알려 준, 화면 한 점에 걸친 창 하나([crWindowStackAt] 의 한 항목).
+class CrOsWindow {
+  /// 창 자리(window_size 좌표).
+  final Rect frame;
+
+  /// 이 앱의 창인가.
+  final bool me;
+
+  /// 기록용 이름 — 맥은 앱 이름, 윈도우는 창 종류 이름.
+  final String owner;
+
+  const CrOsWindow(this.frame, this.me, this.owner);
+}
+
+/// [p](window_size 좌표)에 걸친 창들을 겹친 순서(맨 앞부터)로 운영체제에 묻는다. 못 읽으면 null.
+/// 원격 탭을 다른 창 탭 줄에 놓을 때 그 탭 줄이 실제로 보이는지(다른 창에 덮이지 않았는지) 가린다.
+List<CrOsWindow>? crWindowStackAt(Offset p, List<window_size.Screen> screens) {
+  if (!isMacOS && !isWindows) return null;
+  try {
+    // 맥은 CG 전역 좌표로 묻고 받는다 — crCursorPosition 과 거꾸로 옮긴다.
+    final dy = isMacOS && screens.isNotEmpty ? screens.first.frame.top : 0.0;
+    final raw = bind.mainWindowStackAt(x: p.dx, y: p.dy - dy);
+    if (raw.isEmpty) return null;
+    final out = <CrOsWindow>[];
+    for (final e in jsonDecode(raw) as List) {
+      if (e is! Map) continue;
+      final l = e['l'], t = e['t'], r = e['r'], b = e['b'];
+      if (l is! num || t is! num || r is! num || b is! num) continue;
+      out.add(CrOsWindow(
+          Rect.fromLTRB(l.toDouble(), t.toDouble() + dy, r.toDouble(),
+              b.toDouble() + dy),
+          e['me'] == true,
+          '${e['o'] ?? ''}'));
+    }
+    return out;
+  } catch (e) {
+    debugPrint('crWindowStackAt: $e');
+    return null;
+  }
+}
+
+/// 두 창 자리가 같은 창의 것인가. 플러그인과 운영체제가 반올림을 달리 할 수 있어 2 픽셀까지 봐준다.
+bool crSameFrame(Rect a, Rect b) =>
+    (a.left - b.left).abs() <= 2 &&
+    (a.top - b.top).abs() <= 2 &&
+    (a.right - b.right).abs() <= 2 &&
+    (a.bottom - b.bottom).abs() <= 2;
+
+/// [frame] 을 [point] 가 있는 화면(없으면 [fallback])의 쓸 수 있는 영역 안에 다 들어오게
+/// 줄이고 옮긴다.
+Rect crFitFrameOnScreen(
+    Rect frame, Offset point, List<window_size.Screen> screens,
+    {Rect? fallback}) {
+  Rect? area;
+  for (final s in screens) {
+    if (s.frame.contains(point)) {
+      area = s.visibleFrame;
+      break;
+    }
+  }
+  area ??= fallback;
+  if (area == null || area.isEmpty) return frame;
+  final w = min(frame.width, area.width);
+  final h = min(frame.height, area.height);
+  return Rect.fromLTWH(
+    frame.left.clamp(area.left, area.right - w).toDouble(),
+    frame.top.clamp(area.top, area.bottom - h).toDouble(),
+    w,
+    h,
+  );
+}
+
+/// 탭 끌기의 갈래를 앱 기록 파일에 남긴다(창 번호 붙여서). 여러 창이 메시지를 주고받으며
+/// 도는 동작이라 어디서 멈췄는지 화면만으로는 알 수 없다. 움직일 때마다가 아니라 갈림길에서만.
+void crTabDragTrace(String msg) {
+  // (좌표는 crTraceXY 로 적는다 — 릴리즈 빌드에선 Offset 이 "Instance of 'Offset'" 로만 찍힌다.)
+  try {
+    bind.mainLogUi(tag: 'tab-drag w${kWindowId ?? 0}', msg: msg);
+  } catch (_) {}
+}
+
+String crTraceXY(Offset? p) =>
+    p == null ? '없음' : '${p.dx.round()},${p.dy.round()}';
+
+/// 다른 창 탭 줄 위에 있을 때 끌리는 창을 커서 아래로 이만큼(논리 픽셀) 내려 매단다.
+const double kCrDragHangGap = 24;
+
+/// 이 창을 커서 자리로 옮긴다. 창 왼쪽 위를 `커서 - anchor` 에 둬서 잡은 탭이 커서 밑에 온다.
+/// [hang]: 대신 커서 바로 아래에 매단다 — 커서 밑의 다른 창 탭 줄(놓을 자리)을 가리지 않게.
+/// [fit]: 커서가 있는 화면 안으로 맞춘다(끌기를 마칠 때).
+/// [logicalSize]: 창 크기(논리 픽셀). 없으면 지금 크기 그대로.
+/// anchor·크기는 논리 값이라 이 창이 지금 있는 화면의 배율로 바꾼다 — 윈도우에서 배율이
+/// 다른 모니터로 넘어가도 잡은 탭이 커서 밑에 남고 창이 같은 크기로 보인다.
+/// 돌려주는 값은 옮긴 뒤 실제 창 자리다(운영체제가 화면 끝에서 조금 밀어 넣을 수 있다) —
+/// 끄는 쪽이 커서 밑 창들 가운데 끌리는 창 자신을 가려내는 데 쓴다.
+Future<Rect?> crMoveWindowToCursor(Offset cursor, Offset anchor,
+    {Size? logicalSize, bool hang = false, bool fit = false}) async {
+  final info = await window_size.getWindowInfo();
+  final scale = isWindows ? info.scaleFactor : 1.0;
+  final size = logicalSize == null ? info.frame.size : logicalSize * scale;
+  final top = hang
+      ? cursor.dy + kCrDragHangGap * scale
+      : cursor.dy - anchor.dy * scale;
+  var frame = Rect.fromLTWH(
+      cursor.dx - anchor.dx * scale, top, size.width, size.height);
+  if (fit) {
+    frame = crFitFrameOnScreen(
+        frame, cursor, await window_size.getScreenList(),
+        fallback: info.screen?.visibleFrame);
+  }
+  window_size.setWindowFrame(frame);
+  try {
+    return (await window_size.getWindowInfo()).frame;
+  } catch (_) {
+    return frame;
   }
 }
 
@@ -3921,10 +4031,11 @@ Rect? parseParamCrDetachFrame(Map<String, dynamic> params) {
       l.toDouble(), t.toDouble(), w.toDouble(), h.toDouble());
 }
 
-/// 떼어 온 창을 [crDetachFrameFor] 가 정한 자리에 둔다. 새 창 자신이 부른다.
-/// 그 사이 모니터를 빼는 등으로 그 자리가 어느 화면에도 없으면 false — 부르는 쪽이
-/// 예전처럼 저장된 위치로 연다.
+/// 떼어 온 창을 끄는 쪽이 정한 자리에 둔다. 새 창 자신이 부른다.
+/// 이미 커서를 따라 움직이는 중이면 그대로 둔다(true). 그 사이 모니터를 빼는 등으로 그
+/// 자리가 어느 화면에도 없으면 false — 부르는 쪽이 예전처럼 저장된 위치로 연다.
 Future<bool> crPlaceDetachedWindow(Rect frame) async {
+  if (crPlacedByDrag) return true;
   try {
     final screens = await window_size.getScreenList();
     final onScreen = screens.any((s) {
@@ -3932,6 +4043,7 @@ Future<bool> crPlaceDetachedWindow(Rect frame) async {
       return i.width >= 100 && i.height >= 50;
     });
     if (!onScreen) return false;
+    if (crPlacedByDrag) return true;
     window_size.setWindowFrame(frame);
     return true;
   } catch (e) {

@@ -1387,10 +1387,25 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           }
         }
         if (windowId != null && windowType != null) {
-          await rustDeskWinManager.moveTabToNewWindow(
+          // 탭을 받은 창 번호를 돌려준다 — 탭을 끌어 뗀 쪽이 그 창을 커서 따라 옮긴다.
+          return await rustDeskWinManager.moveTabToNewWindow(
               windowId, args[1], args[2], windowType,
               frame: frame);
         }
+      } else if (call.method == kWindowEventCrTabDropTargets) {
+        final exclude = '${call.arguments}'
+            .split(',')
+            .map((e) => int.tryParse(e.trim()))
+            .whereType<int>()
+            .toSet();
+        return jsonEncode(await rustDeskWinManager.crTabDropTargets(exclude));
+      } else if (call.method == kWindowEventCrMoveTabToWindow) {
+        final a = jsonDecode(call.arguments);
+        final from = a['from'], to = a['to'], id = a['id'], sid = a['session_id'];
+        if (from is int && to is int && id is String && sid is String) {
+          return await rustDeskWinManager.moveTabToWindow(from, to, id, sid);
+        }
+        return false;
       } else if (call.method == kWindowEventOpenMonitorSession) {
         final args = jsonDecode(call.arguments);
         final windowId = args['window_id'] as int;

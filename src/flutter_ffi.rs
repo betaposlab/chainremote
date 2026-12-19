@@ -1298,6 +1298,53 @@ pub fn main_set_cursor_position(x: i32, y: i32) -> SyncReturn<bool> {
     }
 }
 
+/// 마우스 커서의 화면 좌표를 "x,y" 로 준다. 못 읽으면 빈 문자열.
+///
+/// 원격 탭을 끌어 창을 옮길 때 기준점으로 쓴다. 창이 커서를 따라 움직이는 동안에는
+/// 창 기준 좌표가 매번 달라져서, 창 위치와 무관한 운영체제 커서 값이 필요하다.
+/// - macOS: 주 화면 왼쪽 위가 원점인 전역 좌표(포인트)
+/// - Windows: 가상 화면 좌표(물리 픽셀)
+pub fn main_get_cursor_position() -> SyncReturn<String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Some((x, y)) = crate::get_cursor_pos() {
+            return SyncReturn(format!("{},{}", x, y));
+        }
+    }
+    SyncReturn(String::new())
+}
+
+/// 화면 점 (x, y) 에 걸친 창들을 겹친 순서(앞에서부터)로 JSON 배열로 준다.
+/// 각 항목: `l,t,r,b`(창 자리) · `me`(이 앱의 창인지) · `o`(주인 — 기록용 이름).
+///
+/// 원격 탭을 끌어 다른 원격 창 탭 줄에 놓을 때, 그 탭 줄이 다른 창(홈 창·다른 프로그램)에
+/// 가려 있지 않은지 가린다. 가려진 탭 줄에 합치면 사용자 눈에는 탭이 사라진 것으로 보인다.
+/// 좌표는 [main_get_cursor_position] 과 같은 OS 단위 그대로다. 못 읽는 OS 는 빈 문자열.
+pub fn main_window_stack_at(x: f64, y: f64) -> SyncReturn<String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let list: Vec<_> = crate::platform::window_stack_at(x, y)
+            .into_iter()
+            .map(|(l, t, r, b, me, owner)| {
+                serde_json::json!({ "l": l, "t": t, "r": r, "b": b, "me": me, "o": owner })
+            })
+            .collect();
+        SyncReturn(serde_json::to_string(&list).unwrap_or_default())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (x, y);
+        SyncReturn(String::new())
+    }
+}
+
+/// 화면(다트) 쪽 동작을 앱 기록 파일에 남긴다. 릴리즈 빌드의 다트 출력은 어디에도 남지 않아서,
+/// 창 여러 개가 얽혀 조용히 실패하기 쉬운 동작(원격 탭 끌기)은 갈래마다 이걸로 남긴다.
+pub fn main_log_ui(tag: String, msg: String) -> SyncReturn<()> {
+    log::info!("[{}] {}", tag, msg);
+    SyncReturn(())
+}
+
 /// Clip cursor to a rectangle (for pointer lock).
 ///
 /// When `enable` is true, the cursor is clipped to the rectangle defined by
@@ -2359,6 +2406,12 @@ pub fn session_register_pixelbuffer_texture(
     SyncReturn(super::flutter::session_register_pixelbuffer_texture(
         session_id, display, ptr,
     ))
+}
+
+/// A window that took over a live session (a tab moved to another window) shows the last
+/// frame right away instead of an empty view until the peer sends a new frame.
+pub fn session_redraw_last_frame(session_id: SessionID) -> SyncReturn<()> {
+    SyncReturn(super::flutter::session_redraw_last_frame(&session_id))
 }
 
 pub fn session_register_gpu_texture(

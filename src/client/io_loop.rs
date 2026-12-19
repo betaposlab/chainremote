@@ -1005,6 +1005,18 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
             },
+            Data::RedrawVideo(display) => match display {
+                Some(display) => {
+                    if let Some(v) = self.video_threads.get_mut(&display) {
+                        v.video_sender.send(MediaData::Redraw).ok();
+                    }
+                }
+                None => {
+                    for (_, v) in self.video_threads.iter_mut() {
+                        v.video_sender.send(MediaData::Redraw).ok();
+                    }
+                }
+            },
             Data::TakeScreenshot((display, sid)) => {
                 let mut msg = Message::new();
                 msg.set_screenshot_request(ScreenshotRequest {

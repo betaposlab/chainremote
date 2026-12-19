@@ -125,6 +125,91 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
     }
 }
 
+/// 화면 점 (x, y) 에 걸친 창들을 겹친 순서(앞에서부터)로 준다 — (왼, 위, 오른, 아래, 이 앱 창인지, 창 종류 이름).
+///
+/// 원격 탭을 끌어 다른 원격 창 탭 줄에 놓을 때 그 탭 줄이 다른 창에 가려 있는지 가린다
+/// (`main_window_stack_at`). 좌표는 [get_cursor_pos] 와 같은 물리 픽셀이다.
+/// 돌려주는 자리는 `GetWindowRect` 그대로다 — window_size 가 알려 주는 우리 창 자리와 같은
+/// 값이라 서로 맞춰 볼 수 있다. 커서가 창 안인지는 눈에 보이는 테두리(DWM)로 가린다
+/// (Win10 이후 창은 둘레에 보이지 않는 크기 조절 띠가 있다).
+pub fn window_stack_at(x: f64, y: f64) -> Vec<(f64, f64, f64, f64, bool, String)> {
+    use winapi::um::dwmapi::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+    struct Ctx {
+        x: i32,
+        y: i32,
+        pid: DWORD,
+        out: Vec<(f64, f64, f64, f64, bool, String)>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam as *mut Ctx);
+        if IsWindowVisible(hwnd) == FALSE || IsIconic(hwnd) != FALSE {
+            return TRUE;
+        }
+        // 클릭이 그대로 통과하는 덧씌움 창(화면 녹화·게임 오버레이 등)은 가리는 창이 아니다.
+        if (GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD) & WS_EX_TRANSPARENT != 0 {
+            return TRUE;
+        }
+        // 다른 가상 데스크톱의 창·숨겨 둔 스토어 앱 창은 보이는 것으로 나오지만 화면에 없다.
+        let mut cloaked: DWORD = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut DWORD as _,
+            mem::size_of::<DWORD>() as DWORD,
+        ) == S_OK
+            && cloaked != 0
+        {
+            return TRUE;
+        }
+        let mut wr: RECT = mem::zeroed();
+        if GetWindowRect(hwnd, &mut wr) == FALSE {
+            return TRUE;
+        }
+        let mut vr: RECT = mem::zeroed();
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut vr as *mut RECT as _,
+            mem::size_of::<RECT>() as DWORD,
+        ) != S_OK
+        {
+            vr = wr;
+        }
+        if ctx.x < vr.left || ctx.x >= vr.right || ctx.y < vr.top || ctx.y >= vr.bottom {
+            return TRUE;
+        }
+        let mut pid: DWORD = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+        ctx.out.push((
+            wr.left as f64,
+            wr.top as f64,
+            wr.right as f64,
+            wr.bottom as f64,
+            pid == ctx.pid,
+            String::from_utf16_lossy(&cls[..n]),
+        ));
+        // 맨 앞 몇 장이면 충분하다(끄는 창 하나를 건너뛰고 그 밑을 본다).
+        if ctx.out.len() >= 8 {
+            FALSE
+        } else {
+            TRUE
+        }
+    }
+    let mut ctx = Ctx {
+        x: x.round() as i32,
+        y: y.round() as i32,
+        pid: unsafe { GetCurrentProcessId() },
+        out: Vec::new(),
+    };
+    // EnumWindows 는 최상위 창을 겹친 순서(맨 앞부터)로 돈다.
+    unsafe {
+        EnumWindows(Some(cb), &mut ctx as *mut Ctx as LPARAM);
+    }
+    ctx.out
+}
+
 pub fn set_cursor_pos(x: i32, y: i32) -> bool {
     unsafe {
         if SetCursorPos(x, y) == FALSE {

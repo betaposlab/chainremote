@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/desktop/pages/cr_tab_drag.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -19,6 +20,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:bot_toast/bot_toast.dart';
+import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/dialog.dart';
 import '../../models/platform_model.dart';
@@ -51,6 +53,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   int? _display;
   // 탭을 끌어 떼어 온 창일 때 놓은 자리(window_size 좌표).
   Rect? _crDetachFrame;
+  // 탭 끌기(새 창으로 떼기·다른 창에 합치기). cr_tab_drag.dart
+  late final CrTabDrag _crTabDrag =
+      CrTabDrag(windowId: windowId, tabController: tabController);
+  // 이 창이 마지막으로 앞에 나온 시각. 끄는 탭 밑에 원격 창 탭 줄이 겹쳐 있으면 나중에
+  // 앞에 나온(=위에 있는) 창에 놓는다.
+  int _crActiveAt = DateTime.now().millisecondsSinceEpoch;
+  Worker? _crFocusWorker;
 
   var connectionMap = RxList<Widget>.empty(growable: true);
 
@@ -117,6 +126,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     platformFFI.registerEventHandler(
         'cr_peer_alias', 'remote_tab_page', _onPeerAliasChanged,
         replace: true);
+    _crFocusWorker = ever<bool>(stateGlobal.isFocused, (focused) {
+      if (focused) _crActiveAt = DateTime.now().millisecondsSinceEpoch;
+    });
 
     if (!_isScreenRectSet) {
       Future.delayed(Duration.zero, () async {
@@ -138,6 +150,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   @override
   void dispose() {
     platformFFI.unregisterEventHandler('cr_peer_alias', 'remote_tab_page');
+    _crFocusWorker?.dispose();
+    _crTabDrag.dispose();
     super.dispose();
   }
 
@@ -166,7 +180,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
-        onTabDragOut: _crDetachTabByDrag,
+        onTabDragStart: _crTabDrag.start,
         // 2026-05-27 v4: toolbar 를 탭바 라인의 tail 슬롯에 넣었다. 거래처 화면 위에
         // 떠 있지 않고, 탭 라벨 "424... @ ..." 와 같은 행에 컨트롤이 붙는다.
         tail: Obx(() {
@@ -321,25 +335,6 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
               enableResizeEdges: subWindowManagerEnableResizeEdges,
               windowId: stateGlobal.windowId,
             ));
-  }
-
-  // 탭을 끌어 탭 줄 밖에 놓았다 → 그 거래처를 놓은 자리의 새 창으로 뗀다(2026-12-19 Chang:
-  //   두 매장을 나란히 띄워 비교하고 싶은데 탭을 번갈아 누르기 힘들다).
-  //   세션은 끊지 않는다. 우클릭 [이 거래처 새 창으로 분리] 와 똑같은 길을 타고, 놓은
-  //   자리만 덧붙는다 — 새 창이 이 창에 남은 화면 자료를 받아 가고, 이 창은 세션을 닫지
-  //   않은 채 탭만 치운다(closeSessionOnDispose=false → 지원기록·그리기 정리도 안 돈다).
-  Future<void> _crDetachTabByDrag(
-      String key, Offset dropAt, Offset anchor) async {
-    if (tabController.length < 2) return;
-    final page = tabController.widget(key);
-    if (page is! RemotePage) return;
-    final sessionId = page.ffi.sessionId;
-    final frame = await crDetachFrameFor(dropAt, anchor);
-    final at = frame == null
-        ? ''
-        : ',${frame.left},${frame.top},${frame.width},${frame.height}';
-    await DesktopMultiWindow.invokeMethod(kMainWindowId,
-        kWindowEventMoveTabToNewWindow, '${windowId()},$key,$sessionId,RemoteDesktop$at');
   }
 
   // Note: Some dup code to ../widgets/remote_toolbar
@@ -585,16 +580,20 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       final displays = args['displays'];
       final screenRect = parseParamScreenRect(args);
       final prePeerCount = tabController.length;
+      // 새 탭이 들어온다. 숨겨 두었다 다시 쓰는 창이면 지난번 끌기가 정한 자리는 끝난 것이다.
+      crPlacedByDrag = false;
+      final detach = parseParamCrDetachFrame(args);
       Future.delayed(Duration.zero, () async {
         if (stateGlobal.fullscreen.isTrue) {
           await WindowController.fromWindowId(windowId()).setFullscreen(false);
           stateGlobal.setFullscreen(false, procWnd: false);
         }
-        await setNewConnectWindowFrame(windowId(), id!, prePeerCount,
-            WindowType.RemoteDesktop, display, screenRect);
-        // 숨겨 두었던 창을 다시 쓰는 경우에도 끌어 놓은 자리로(창이 보이기 전에).
-        final detach = parseParamCrDetachFrame(args);
-        if (detach != null) await crPlaceDetachedWindow(detach);
+        // 숨겨 두었던 창을 다시 쓰는 경우에도 끌어 놓은 자리로(창이 보이기 전에). 그 자리에
+        // 두면 저장된 위치 복원은 건너뛴다 — 복원했다가 다시 옮기면 창이 한 번 튄다.
+        if (detach == null || !await crPlaceDetachedWindow(detach)) {
+          await setNewConnectWindowFrame(windowId(), id!, prePeerCount,
+              WindowType.RemoteDesktop, display, screenRect);
+        }
         Future.delayed(Duration(milliseconds: isWindows ? 100 : 0), () async {
           await windowOnTop(windowId());
         });
@@ -701,9 +700,99 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       }
     } else if (call.method == kWindowEventSetFullscreen) {
       stateGlobal.setFullscreen(call.arguments == 'true');
+    } else if (call.method == kWindowEventCrTabStripInfo) {
+      returnValue = await _crTabStripInfo();
+    } else if (call.method == kWindowEventCrFollow) {
+      returnValue = await _crFollow(call.arguments, end: false);
+    } else if (call.method == kWindowEventCrFollowEnd) {
+      returnValue = await _crFollow(call.arguments, end: true);
+    } else if (call.method == kWindowEventCrDropHover) {
+      tabController.crDropHover.value = call.arguments == '1';
+      returnValue = true;
+    } else if (call.method == kWindowEventCrTabReady) {
+      returnValue = _crTabReady('${call.arguments}');
     }
     _update_remote_count();
     return returnValue;
+  }
+
+  // ── 탭 끌기에서 다른 창이 묻는 것들(cr_tab_drag.dart) ───────────────────────────
+
+  // 이 창 탭 줄 자리 — 다른 창에서 끌어 온 탭을 여기 놓을 수 있는지 가늠한다. 탭 줄이
+  // 안 보이는 창(전체화면·최소화·숨김)은 놓을 자리가 아니다.
+  Future<String?> _crTabStripInfo() async {
+    if (tabController.length == 0) return null;
+    if (stateGlobal.fullscreen.isTrue || !stateGlobal.showTabBar.isTrue) {
+      return null;
+    }
+    try {
+      final wc = WindowController.fromWindowId(windowId());
+      if (await wc.isMinimized() || await wc.isHidden()) return null;
+      final info = await window_size.getWindowInfo();
+      final scale = isWindows ? info.scaleFactor : 1.0;
+      final f = info.frame;
+      return jsonEncode({
+        'id': windowId(),
+        'frame': {'l': f.left, 't': f.top, 'r': f.right, 'b': f.bottom},
+        'zone': {
+          'l': f.left,
+          't': f.top,
+          'r': f.right,
+          'b': f.top +
+              (kDesktopRemoteTabBarHeight + CrTabDrag.kDropSlack) * scale,
+        },
+        'keys': tabController.state.value.tabs.map((e) => e.key).toList(),
+        'at': _crActiveAt,
+      });
+    } catch (e) {
+      debugPrint('cr tab strip info: $e');
+      return null;
+    }
+  }
+
+  // 끄는 쪽 창이 보낸 커서 자리로 이 창을 옮긴다(떨어져 나온 창). [end] 면 끌기가 끝났다 —
+  // 커서가 있는 화면 안으로 맞추고, 필요하면 앞으로 나온다.
+  Future<Object> _crFollow(dynamic arguments, {required bool end}) async {
+    try {
+      final a = jsonDecode('$arguments') as Map<String, dynamic>;
+      final anchor =
+          Offset((a['ax'] as num).toDouble(), (a['ay'] as num).toDouble());
+      final x = a['x'], y = a['y'], w = a['w'], h = a['h'];
+      final cursor =
+          x is num && y is num ? Offset(x.toDouble(), y.toDouble()) : null;
+      final size = w is num && h is num && w > 0 && h > 0
+          ? Size(w.toDouble(), h.toDouble())
+          : null;
+      if (!end) {
+        if (cursor == null) return false;
+        crPlacedByDrag = true;
+        final f = await crMoveWindowToCursor(cursor, anchor,
+            logicalSize: size, hang: a['hang'] == true);
+        // 옮긴 자리를 돌려준다 — 끄는 쪽이 커서 밑 창들 가운데 이 창을 가려낸다.
+        if (f == null) return true;
+        return jsonEncode({'l': f.left, 't': f.top, 'r': f.right, 'b': f.bottom});
+      }
+      if (cursor != null) {
+        crPlacedByDrag = true;
+        await crMoveWindowToCursor(cursor, anchor,
+            logicalSize: size, fit: true);
+      }
+      crTabDragTrace('끌기 끝 받음: 커서 ${crTraceXY(cursor)} '
+          '앞으로 ${a['focus'] == true}');
+      if (a['focus'] == true) await windowOnTop(windowId());
+      return true;
+    } catch (e) {
+      debugPrint('cr follow: $e');
+      return false;
+    }
+  }
+
+  // 이 탭을 다시 다른 창으로 넘겨도 되는가 — 앞 창에서 화면 자료를 다 받아 왔는가.
+  bool _crTabReady(String key) {
+    final page = tabController.widget(key);
+    return page is RemotePage &&
+        page.hasState &&
+        page.ffi.ffiModel.cachedPeerData.peerInfo.isNotEmpty;
   }
 }
 

@@ -360,7 +360,9 @@ impl VideoRenderer {
         }
     }
 
-    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) {
+    /// Returns true if the texture of another view was replaced, i.e. the view of this
+    /// display moved to another window.
+    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) -> bool {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
             if let Some(info) = sessions_lock.get_mut(&display) {
@@ -369,15 +371,16 @@ impl VideoRenderer {
                 }
                 #[cfg(feature = "vram")]
                 if info.gpu_output_ptr != usize::default() {
-                    return;
+                    return false;
                 }
             }
             sessions_lock.remove(&display);
+            false
         } else {
             if let Some(info) = sessions_lock.get_mut(&display) {
-                if info.texture_rgba_ptr != usize::default()
-                    && info.texture_rgba_ptr != ptr as TextureRgbaPtr
-                {
+                let replaced = info.texture_rgba_ptr != usize::default()
+                    && info.texture_rgba_ptr != ptr as TextureRgbaPtr;
+                if replaced {
                     log::warn!(
                         "texture_rgba_ptr is not null and not equal to ptr, replace {} to {}",
                         info.texture_rgba_ptr,
@@ -386,6 +389,7 @@ impl VideoRenderer {
                 }
                 info.texture_rgba_ptr = ptr as _;
                 info.notify_render_type = None;
+                replaced
             } else {
                 if ptr != 0 {
                     sessions_lock.insert(
@@ -399,6 +403,7 @@ impl VideoRenderer {
                         },
                     );
                 }
+                false
             }
         }
     }
@@ -1433,6 +1438,14 @@ pub fn session_start_(
         if let Some(h) = s.session_handlers.write().unwrap().get_mut(session_id) {
             is_connected = h.event_stream.is_some();
             try_send_close_event(&h.event_stream);
+            // A window that takes over a live session (a tab moved to another window) waits
+            // for its first event before it asks for the session state. Send one now instead
+            // of leaving it to the next periodic status update (up to a second later).
+            if is_connected {
+                event_stream.add(EventToUI::Event(
+                    json!({ "name": "cr_view_attached" }).to_string(),
+                ));
+            }
             h.event_stream = Some(event_stream);
             is_found = true;
             break;
@@ -1825,15 +1838,82 @@ pub fn session_set_size(session_id: SessionID, display: usize, width: usize, hei
 #[inline]
 pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usize, ptr: usize) {
     for s in sessions::get_sessions() {
-        if let Some(h) = s
+        let replaced = match s
             .ui_handler
             .session_handlers
             .read()
             .unwrap()
             .get(&session_id)
         {
-            h.renderer.register_pixelbuffer_texture(display, ptr);
-            break;
+            Some(h) => h.renderer.register_pixelbuffer_texture(display, ptr),
+            None => continue,
+        };
+        // The view moved to another window. Its new texture stays empty until the peer sends
+        // the next frame, which on a still screen only comes with the refresh. Draw the last
+        // frame into it now. Only the texture renderer keeps that frame in the video thread.
+        if replaced && s.ui_handler.use_texture_render.load(Ordering::Relaxed) {
+            s.send(Data::RedrawVideo(Some(display)));
+        }
+        break;
+    }
+}
+
+/// Show the last frame right away in a window that took over a live session (a tab moved
+/// to another window), instead of an empty view until the peer sends a new frame.
+pub fn session_redraw_last_frame(session_id: &SessionID) {
+    let Some(s) = sessions::get_session_by_session_id(session_id) else {
+        return;
+    };
+    let use_texture_render = s.use_texture_render.load(Ordering::Relaxed);
+    let (has_stream, displays) = match s.session_handlers.read().unwrap().get(session_id) {
+        Some(h) => {
+            if use_texture_render {
+                // Let the redrawn frame notify this window of the render type again.
+                h.renderer.reset_all_display_render_type();
+            }
+            (h.event_stream.is_some(), h.displays.clone())
+        }
+        None => return,
+    };
+    if use_texture_render {
+        s.send(Data::RedrawVideo(None));
+        return;
+    }
+    // Software rendering: the last frame handed to Flutter is still in `display_rgbas`.
+    // Mark it as not fetched and tell this window to fetch it, like a new frame.
+    // The soft renderer does not draw multi-display views.
+    if !has_stream || displays.len() > 1 {
+        return;
+    }
+    let is_multi_ui_session = s.is_multi_ui_session();
+    let mut notify = Vec::new();
+    for (display, rgba) in s.display_rgbas.write().unwrap().iter_mut() {
+        if rgba.data.is_empty() || (is_multi_ui_session && !displays.contains(display)) {
+            continue;
+        }
+        notify.push((*display, rgba.valid));
+        rgba.valid = true;
+    }
+    let mut not_sent = Vec::new();
+    if let Some(h) = s.session_handlers.read().unwrap().get(session_id) {
+        for (display, was_valid) in notify {
+            let sent = h
+                .event_stream
+                .as_ref()
+                .map_or(false, |stream| stream.add(EventToUI::Rgba(display)));
+            if sent {
+                log::info!("redraw the last frame of display #{display} in the new view");
+            } else {
+                not_sent.push((display, was_valid));
+            }
+        }
+    } else {
+        not_sent = notify;
+    }
+    // Nobody will fetch it. Leave the flag as it was, or new frames would be held back.
+    for (display, was_valid) in not_sent {
+        if let Some(rgba) = s.display_rgbas.write().unwrap().get_mut(&display) {
+            rgba.valid = was_valid;
         }
     }
 }

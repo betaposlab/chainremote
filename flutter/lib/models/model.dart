@@ -528,6 +528,9 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'exit_relative_mouse_mode') {
         // Handle exit shortcut from rdev grab loop (Ctrl+Alt on Win/Linux, Cmd+G on macOS)
         parent.target?.inputModel.exitRelativeMouseModeWithKeyRelease();
+      } else if (name == 'cr_view_attached') {
+        // 다른 창으로 옮겨 온 세션의 이벤트 통로가 열렸다는 신호. 이것을 받는 것만으로
+        // 옮겨 온 창이 세션 정보를 가져오기 시작한다(FFI.start). 따로 할 일은 없다.
       } else {
         debugPrint('Event is not handled in the fixed branch: $name');
       }
@@ -3946,6 +3949,10 @@ class FFI {
           }
           ffiModel.setPermissions(data.permissions);
           await ffiModel.handleCachedPeerData(data, id);
+          // 옮겨 온 창에 마지막 화면을 바로 넘긴다. 아니면 원격 PC 가 새 화면을 보낼 때까지
+          // (정지 화면이면 아래 화면 요청의 응답이 올 때까지) 창이 비어 있다(12-19 Chang).
+          crTabDragTrace('옮겨 온 세션 정보 받음 — 마지막 화면 다시 그리기');
+          bind.sessionRedrawLastFrame(sessionId: sessionId);
           await sessionRefreshVideo(sessionId, ffiModel.pi);
           await bind.sessionRequestNewDisplayInitMsgs(
               sessionId: sessionId, display: ffiModel.pi.currentDisplay);

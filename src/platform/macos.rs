@@ -14,8 +14,14 @@ use core_foundation::{
     string::CFStringRef,
 };
 use core_graphics::{
-    display::{kCGNullWindowID, kCGWindowListOptionOnScreenOnly, CGWindowListCopyWindowInfo},
-    window::{kCGWindowName, kCGWindowOwnerPID},
+    display::{
+        kCGNullWindowID, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
+        CGWindowListCopyWindowInfo,
+    },
+    window::{
+        kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowOwnerName,
+        kCGWindowOwnerPID,
+    },
 };
 use hbb_common::{
     anyhow::anyhow,
@@ -374,6 +380,90 @@ pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
         std::thread::spawn(func);
     }
     true
+}
+
+/// 화면 점 (x, y) 에 걸친 창들을 겹친 순서(앞에서부터)로 준다 — (왼, 위, 오른, 아래, 이 앱 창인지, 주인).
+///
+/// 원격 탭을 끌어 다른 원격 창 탭 줄에 놓을 때 그 탭 줄이 다른 창에 가려 있는지 가린다
+/// (`main_window_stack_at`). 좌표는 CG 전역 좌표 — 주 화면 왼쪽 위가 원점인 포인트로,
+/// [get_cursor_pos] 와 같다. 메뉴 막대·독처럼 늘 위에 뜨는 층(20 이상)과 바탕 화면,
+/// 완전히 투명한 창은 가리는 창으로 치지 않는다.
+pub fn window_stack_at(x: f64, y: f64) -> Vec<(f64, f64, f64, f64, bool, String)> {
+    let mut out = Vec::new();
+    unsafe {
+        autoreleasepool(|| {
+            let list = CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID,
+            );
+            if list.is_null() {
+                return;
+            }
+            let our_pid = std::process::id() as i32;
+            let num = |w: id, key: CFStringRef| -> Option<f64> {
+                let v: id = msg_send![w, valueForKey: key as id];
+                if v.is_null() {
+                    return None;
+                }
+                let f: f64 = msg_send![v, doubleValue];
+                Some(f)
+            };
+            let field = |d: id, name: &'static [u8]| -> Option<f64> {
+                let key: id = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+                let v: id = msg_send![d, valueForKey: key];
+                if v.is_null() {
+                    return None;
+                }
+                let f: f64 = msg_send![v, doubleValue];
+                Some(f)
+            };
+            // 앞에서부터 온다(CGWindowList 는 겹친 순서대로 준다).
+            for i in 0..CFArrayGetCount(list) {
+                let w: id = CFArrayGetValueAtIndex(list, i) as _;
+                let layer = num(w, kCGWindowLayer).unwrap_or(-1.0);
+                if !(0.0..20.0).contains(&layer) {
+                    continue;
+                }
+                if num(w, kCGWindowAlpha).map_or(false, |a| a <= 0.0) {
+                    continue;
+                }
+                let b: id = msg_send![w, valueForKey: kCGWindowBounds as id];
+                if b.is_null() {
+                    continue;
+                }
+                let (Some(l), Some(t), Some(wd), Some(ht)) = (
+                    field(b, b"X\0"),
+                    field(b, b"Y\0"),
+                    field(b, b"Width\0"),
+                    field(b, b"Height\0"),
+                ) else {
+                    continue;
+                };
+                if x < l || x >= l + wd || y < t || y >= t + ht {
+                    continue;
+                }
+                let pid = num(w, kCGWindowOwnerPID).unwrap_or(-1.0) as i32;
+                let owner: id = msg_send![w, valueForKey: kCGWindowOwnerName as id];
+                let owner = if owner.is_null() {
+                    String::new()
+                } else {
+                    let p: *const std::os::raw::c_char = msg_send![owner, UTF8String];
+                    if p.is_null() {
+                        String::new()
+                    } else {
+                        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                    }
+                };
+                out.push((l, t, l + wd, t + ht, pid == our_pid, owner));
+                // 맨 앞 몇 장이면 충분하다(끄는 창 하나를 건너뛰고 그 밑을 본다).
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+            CFRelease(list as _);
+        });
+    }
+    out
 }
 
 pub fn get_cursor_pos() -> Option<(i32, i32)> {

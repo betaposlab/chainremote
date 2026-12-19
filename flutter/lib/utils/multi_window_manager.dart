@@ -67,9 +67,10 @@ class RustDeskMultiWindowManager {
   final List<int> _terminalWindows = List.empty(growable: true);
 
   // [frame]: 탭을 끌어 떼었을 때 새 창을 놓을 자리. window_size 좌표다 — 이 클래스의
-  //   getFrame/setFrame 좌표와 맥에서 다르니 섞지 말 것(crDetachFrameFor 참고).
+  //   getFrame/setFrame 좌표와 맥에서 다르니 섞지 말 것(common.dart 의 탭 끌기 주석).
   //   없으면 예전처럼 저장된 창 위치로 연다(우클릭 [새 창으로 분리]).
-  moveTabToNewWindow(int windowId, String peerId, String sessionId,
+  // 돌려주는 값은 탭을 받은 창 번호 — 끄는 쪽이 그 창을 커서 따라 옮긴다.
+  Future<int?> moveTabToNewWindow(int windowId, String peerId, String sessionId,
       WindowType windowType,
       {Rect? frame}) async {
     var params = {
@@ -86,7 +87,7 @@ class RustDeskMultiWindowManager {
         },
     };
     if (windowType == WindowType.RemoteDesktop) {
-      await _newSession(
+      final res = await _newSession(
         false,
         WindowType.RemoteDesktop,
         kWindowEventNewRemoteDesktop,
@@ -94,8 +95,9 @@ class RustDeskMultiWindowManager {
         _remoteDesktopWindows,
         jsonEncode(params),
       );
+      return res.windowId;
     } else if (windowType == WindowType.ViewCamera) {
-      await _newSession(
+      final res = await _newSession(
         false,
         WindowType.ViewCamera,
         kWindowEventNewViewCamera,
@@ -103,7 +105,47 @@ class RustDeskMultiWindowManager {
         _viewCameraWindows,
         jsonEncode(params),
       );
+      return res.windowId;
     }
+    return null;
+  }
+
+  // 원격 탭을 끌어 다른 원격 창 탭 줄에 놓았다 → 그 창으로 옮긴다(2026-12-19).
+  //   [새 창으로 분리]와 같은 길이다: 받는 창이 세션을 이어받아 탭을 붙이고, 보낸 창에 남은
+  //   화면 자료를 받아 간다. 보낸 창은 그때 세션을 닫지 않은 채 탭만 치운다(마지막 탭이면
+  //   창이 닫혀 다음에 다시 쓰인다). 받는 창이 보이지 않으면 옮기지 않는다.
+  Future<bool> moveTabToWindow(
+      int from, int to, String peerId, String sessionId) async {
+    if (from == to) return false;
+    if (!_remoteDesktopWindows.contains(to) || !_activeWindows.contains(to)) {
+      return false;
+    }
+    final params = {
+      'type': WindowType.RemoteDesktop.index,
+      'id': peerId,
+      'tab_window_id': from,
+      'session_id': sessionId,
+    };
+    await DesktopMultiWindow.invokeMethod(
+        to, kWindowEventNewRemoteDesktop, jsonEncode(params));
+    return true;
+  }
+
+  // 끄는 탭을 놓을 수 있는 원격 창들 — 보이는 원격 창마다 탭 줄 자리를 묻는다.
+  //   전체화면·최소화 창은 스스로 빠진다(null). [exclude] 는 끄는 창 자신.
+  Future<List<String>> crTabDropTargets(Set<int> exclude) async {
+    final res = <String>[];
+    for (final id in List<int>.of(_remoteDesktopWindows)) {
+      if (exclude.contains(id) || !_activeWindows.contains(id)) continue;
+      try {
+        final r = await DesktopMultiWindow.invokeMethod(
+            id, kWindowEventCrTabStripInfo, '');
+        if (r is String && r.isNotEmpty) res.add(r);
+      } catch (e) {
+        debugPrint('crTabDropTargets: window $id, $e');
+      }
+    }
+    return res;
   }
 
   // This function must be called in the main window thread.

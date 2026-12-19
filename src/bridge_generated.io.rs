@@ -1172,6 +1172,24 @@ pub extern "C" fn wire_main_set_cursor_position(x: i32, y: i32) -> support::Wire
 }
 
 #[no_mangle]
+pub extern "C" fn wire_main_get_cursor_position() -> support::WireSyncReturn {
+    wire_main_get_cursor_position_impl()
+}
+
+#[no_mangle]
+pub extern "C" fn wire_main_window_stack_at(x: f64, y: f64) -> support::WireSyncReturn {
+    wire_main_window_stack_at_impl(x, y)
+}
+
+#[no_mangle]
+pub extern "C" fn wire_main_log_ui(
+    tag: *mut wire_uint_8_list,
+    msg: *mut wire_uint_8_list,
+) -> support::WireSyncReturn {
+    wire_main_log_ui_impl(tag, msg)
+}
+
+#[no_mangle]
 pub extern "C" fn wire_main_clip_cursor(
     left: i32,
     top: i32,
@@ -1881,6 +1899,13 @@ pub extern "C" fn wire_session_register_pixelbuffer_texture(
     ptr: usize,
 ) -> support::WireSyncReturn {
     wire_session_register_pixelbuffer_texture_impl(session_id, display, ptr)
+}
+
+#[no_mangle]
+pub extern "C" fn wire_session_redraw_last_frame(
+    session_id: *mut wire_uint_8_list,
+) -> support::WireSyncReturn {
+    wire_session_redraw_last_frame_impl(session_id)
 }
 
 #[no_mangle]

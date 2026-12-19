@@ -2634,6 +2634,50 @@ fn wire_main_set_cursor_position_impl(
         },
     )
 }
+fn wire_main_get_cursor_position_impl() -> support::WireSyncReturn {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync(
+        WrapInfo {
+            debug_name: "main_get_cursor_position",
+            port: None,
+            mode: FfiCallMode::Sync,
+        },
+        move || Ok(main_get_cursor_position()),
+    )
+}
+fn wire_main_window_stack_at_impl(
+    x: impl Wire2Api<f64> + UnwindSafe,
+    y: impl Wire2Api<f64> + UnwindSafe,
+) -> support::WireSyncReturn {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync(
+        WrapInfo {
+            debug_name: "main_window_stack_at",
+            port: None,
+            mode: FfiCallMode::Sync,
+        },
+        move || {
+            let api_x = x.wire2api();
+            let api_y = y.wire2api();
+            Ok(main_window_stack_at(api_x, api_y))
+        },
+    )
+}
+fn wire_main_log_ui_impl(
+    tag: impl Wire2Api<String> + UnwindSafe,
+    msg: impl Wire2Api<String> + UnwindSafe,
+) -> support::WireSyncReturn {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync(
+        WrapInfo {
+            debug_name: "main_log_ui",
+            port: None,
+            mode: FfiCallMode::Sync,
+        },
+        move || {
+            let api_tag = tag.wire2api();
+            let api_msg = msg.wire2api();
+            Ok(main_log_ui(api_tag, api_msg))
+        },
+    )
+}
 fn wire_main_clip_cursor_impl(
     left: impl Wire2Api<i32> + UnwindSafe,
     top: impl Wire2Api<i32> + UnwindSafe,
@@ -4281,6 +4325,21 @@ fn wire_session_register_pixelbuffer_texture_impl(
                 api_display,
                 api_ptr,
             ))
+        },
+    )
+}
+fn wire_session_redraw_last_frame_impl(
+    session_id: impl Wire2Api<uuid::Uuid> + UnwindSafe,
+) -> support::WireSyncReturn {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync(
+        WrapInfo {
+            debug_name: "session_redraw_last_frame",
+            port: None,
+            mode: FfiCallMode::Sync,
+        },
+        move || {
+            let api_session_id = session_id.wire2api();
+            Ok(session_redraw_last_frame(api_session_id))
         },
     )
 }
