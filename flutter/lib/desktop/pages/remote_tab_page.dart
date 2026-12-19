@@ -111,6 +111,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   @override
   void initState() {
     super.initState();
+    platformFFI.registerEventHandler(
+        'cr_peer_alias', 'remote_tab_page', _onPeerAliasChanged,
+        replace: true);
 
     if (!_isScreenRectSet) {
       Future.delayed(Duration.zero, () {
@@ -123,6 +126,30 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           display: _display,
         );
       });
+    }
+  }
+
+  @override
+  void dispose() {
+    platformFFI.unregisterEventHandler('cr_peer_alias', 'remote_tab_page');
+    super.dispose();
+  }
+
+  /// 원격을 연 뒤에 패널에 등록된 거래처는 탭이 "ID@컴퓨터이름"으로 남는다. HQ 메인 창이
+  /// 거래처 목록을 새로 받으면서 이 기기 별칭을 패널 상호로 고쳐 적고 알려 준다
+  /// (Rust `sync_open_session_aliases`). 탭 줄은 상태가 바뀔 때만 이름표를 다시 읽으므로
+  /// 상태를 한 번 새로 고치고, 보고 있는 탭이면 창 제목도 바꾼다.
+  Future<void> _onPeerAliasChanged(Map<String, dynamic> evt) async {
+    final id = evt['id'];
+    if (id is! String) return;
+    final state = tabController.state.value;
+    if (!state.tabs.any((tab) => tab.key == id)) return;
+    tabController.state.refresh();
+    if (state.selected >= 0 &&
+        state.selected < state.tabs.length &&
+        state.tabs[state.selected].key == id) {
+      WindowController.fromWindowId(windowId())
+          .setTitle(getWindowNameWithId(id));
     }
   }
 

@@ -431,6 +431,7 @@ class _RemotePageState extends State<RemotePage>
                   id: widget.id,
                   ffi: _ffi,
                   toolbarState: widget.toolbarState,
+                  tabController: widget.tabController,
                 ),
               ],
             );
@@ -1074,10 +1075,12 @@ class _FullscreenToolbarReveal extends StatefulWidget {
   final String id;
   final FFI ffi;
   final ToolbarState toolbarState;
+  final DesktopTabController? tabController;
   const _FullscreenToolbarReveal({
     required this.id,
     required this.ffi,
     required this.toolbarState,
+    this.tabController,
   });
 
   @override
@@ -1103,6 +1106,13 @@ class _FullscreenToolbarRevealState extends State<_FullscreenToolbarReveal> {
     _hideTimer = Timer(const Duration(milliseconds: 800), () {
       if (mounted) _revealed.value = false;
     });
+  }
+
+  /// 다른 매장으로 넘어갈 때 — 이 페이지는 곧 가려지므로 기다리지 않고 접는다. 펼친 채로
+  /// 두면 나중에 이 탭으로 돌아왔을 때 필이 마우스 없이 떠 있다.
+  void _hideNow() {
+    _hideTimer?.cancel();
+    _revealed.value = false;
   }
 
   @override
@@ -1177,6 +1187,13 @@ class _FullscreenToolbarRevealState extends State<_FullscreenToolbarReveal> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              if (widget.tabController != null)
+                                Flexible(
+                                  child: _FullscreenSessionStrip(
+                                    controller: widget.tabController!,
+                                    onSwitch: _hideNow,
+                                  ),
+                                ),
                               RemoteToolbar(
                                 id: widget.id,
                                 ffi: widget.ffi,
@@ -1203,6 +1220,103 @@ class _FullscreenToolbarRevealState extends State<_FullscreenToolbarReveal> {
           ),
         ]);
       }),
+    );
+  }
+}
+
+/// 전체화면 필 왼쪽의 매장 줄 — 창 모드 탭 줄을 대신한다.
+///
+/// 전체화면은 탭 줄을 통째로 숨긴다(상류 동작, `StateGlobal.setFullscreen`). 그래서 여러 매장을
+/// 동시에 열고 전체화면으로 보면 다른 매장으로 넘어갈 길이 없었다(2026-12-19 — 4곳 동시 원격).
+/// 같은 필에 열린 세션을 상호로 늘어놓고, 누르면 그 탭으로 넘어간다. 이름표는 탭 줄과 같은
+/// 규칙(`DesktopTab.tablabelGetter`)이라 두 곳이 다르게 보일 일이 없다. 많으면 가로로 밀린다.
+/// 세션이 하나뿐이면 아무것도 그리지 않는다.
+class _FullscreenSessionStrip extends StatelessWidget {
+  final DesktopTabController controller;
+  final VoidCallback onSwitch;
+  const _FullscreenSessionStrip({
+    required this.controller,
+    required this.onSwitch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      // ★관찰값은 조건보다 먼저 읽는다. 아무것도 안 읽고 끝나는 갈래가 생기면 GetX 가 예외를
+      //   던지고, 릴리즈에선 그게 연회색 상자로 보인다.
+      final state = controller.state.value;
+      final tabs = state.tabs;
+      final selected = state.selected;
+      if (tabs.length < 2) return const SizedBox.shrink();
+      final theme = MyTheme.tabbar(context);
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < tabs.length; i++)
+                    _chip(theme, tabs[i], i, i == selected),
+                ],
+              ),
+            ),
+          ),
+          Container(
+            width: 1,
+            height: 20,
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            color: theme.dividerColor,
+          ),
+        ],
+      );
+    });
+  }
+
+  Widget _chip(TabbarTheme theme, TabInfo tab, int index, bool isSelected) {
+    final label = DesktopTab.tablabelGetter(tab.label).value;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Tooltip(
+        message: label,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: isSelected
+              ? null
+              : () {
+                  onSwitch();
+                  controller.jumpTo(index);
+                  tab.onTap?.call();
+                },
+          child: Container(
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: isSelected ? theme.selectedTabBackgroundColor : null,
+              borderRadius: BorderRadius.circular(6),
+              // 한쪽만 그리는 테두리는 둥근 모서리와 같이 못 쓴다(Flutter 가 그리기에서 거부).
+              border: isSelected ? Border.all(color: MyTheme.accent) : null,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 200),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isSelected
+                      ? theme.selectedTextColor
+                      : theme.unSelectedTextColor,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

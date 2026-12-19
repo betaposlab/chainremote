@@ -162,6 +162,67 @@ pub fn get_remote_name(remote_id: &str) -> Option<String> {
         .and_then(|g| g.as_ref()?.get(remote_id).cloned())
 }
 
+/// 열려 있는 원격 세션의 별칭(탭 이름)을 패널 상호에 맞춘다.
+///
+/// 탭 이름은 원격을 여는 순간 한 번 정해진다(Dart `_syncPeerAliasFromPanel`). 설치 직후처럼
+/// 패널 등록보다 원격을 먼저 열면 그때는 상호가 없어 탭이 "ID@컴퓨터이름"으로 붙고, 그 뒤에
+/// 등록돼도 세션이 열려 있는 동안은 그대로였다(2026-12-19 — 13:58 원격, 13:59 등록).
+/// 그래서 거래처 목록을 새로 받을 때마다(메인 창 1분 타이머·수동 새로 고침) 열린 세션만 골라
+/// 패널 이름과 다르면 별칭을 고쳐 적고, 원격 창들에 `cr_peer_alias` 로 알린다. 규칙은 연결 때와
+/// 같다 — 패널 이름이 이긴다.
+///
+/// 열린 세션만 보는 이유: 한 번도 붙지 않은 기기의 peer 설정을 쓰면 파일이 새로 생겨 그 기기가
+/// 최근 세션에 나타난다. 이름이 같으면 아무것도 쓰지 않으므로 디스크 쓰기는 이름이 바뀐 그
+/// 한 번뿐이다.
+///
+/// 디스크만 고치면 안 된다: 세션은 접속 때 읽은 설정 사본을 들고 있고, 일부 토글은 그 사본을
+/// 통째로 저장한다(`client.rs` `toggle_option` 의 마지막 갈래). 그 순간 옛 별칭으로 되돌아가
+/// 탭이 다시 ID 로 보였다가 다음 새로 고침에 돌아오기를 반복하므로 세션 사본도 같이 고친다.
+fn sync_open_session_aliases() {
+    let sessions = crate::flutter::sessions::get_sessions();
+    let mut ids: Vec<String> = sessions
+        .iter()
+        .map(|s| s.lc.read().unwrap().get_id().to_owned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    for id in ids {
+        let Some(name) = get_remote_name(&id) else {
+            continue;
+        };
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let config = hbb_common::config::PeerConfig::load(&id);
+        // 한 번도 연결된 적 없는 기기(기기 정보 platform 이 빈 기록)는 건너뛴다. 상류는 최근 세션을
+        // 읽을 때마다 그런 기록 파일을 지우므로(hbb_common `PeerConfig::peers`), 여기서 쓰면 새로
+        // 고침마다 쓰고 지우기를 되풀이한다(2026-12-19 시험 — 없는 ID 로 연 탭). 첫 연결이
+        // 수락되면 기기 정보가 채워지므로 그다음 새로 고침에 맞춰진다.
+        if config.info.platform.is_empty() {
+            continue;
+        }
+        let current = config.options.get("alias").cloned().unwrap_or_default();
+        if current == name {
+            continue;
+        }
+        for s in sessions
+            .iter()
+            .filter(|s| s.lc.read().unwrap().get_id() == id)
+        {
+            s.set_option("alias".to_owned(), name.clone());
+        }
+        // 세션 사본이 이미 같은 이름이면 위 호출은 디스크를 건너뛴다 — 디스크는 여기서 확정한다.
+        crate::ui_interface::set_peer_option(id.clone(), "alias".to_owned(), name.clone());
+        crate::flutter_ffi::main_broadcast_message(&HashMap::from([
+            ("name", "cr_peer_alias"),
+            ("id", id.as_str()),
+            ("alias", name.as_str()),
+        ]));
+        log::info!("열린 세션 {} 의 탭 이름을 패널 상호로 맞춤", id);
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct CustomersResponse {
     customers: Vec<CustomerRow>,
@@ -433,6 +494,7 @@ fn fetch_customers_blocking() -> bool {
                 remember_unattended_passwords(&rows);
                 remember_upnp_endpoints(&rows);
                 merge_remote_names(&rows);
+                sync_open_session_aliases();
                 // "전체 거래처" 탭 — remote_id 있는 거래처 전부(pending 포함)를 peer 로 push.
                 let peers: Vec<_> = resp
                     .customers
@@ -483,6 +545,7 @@ fn fetch_favorites_blocking() -> bool {
                 update_remote_to_uuid(&mapped_customers);
                 remember_upnp_endpoints(&mapped_customers);
                 merge_remote_names(&mapped_customers);
+                sync_open_session_aliases();
 
                 // customer 정보 있으면 그대로, orphan 은 remote_id 만으로 placeholder.
                 let peers: Vec<_> = resp

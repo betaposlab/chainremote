@@ -1563,7 +1563,7 @@ pub fn main_remove_discovered(id: String) {
     remove_discovered(id);
 }
 
-fn main_broadcast_message(data: &HashMap<&str, &str>) {
+pub(crate) fn main_broadcast_message(data: &HashMap<&str, &str>) {
     let event = serde_json::ser::to_string(&data).unwrap_or("".to_owned());
     for app in flutter::get_global_event_channels() {
         if app == flutter::APP_TYPE_MAIN || app == flutter::APP_TYPE_CM {
