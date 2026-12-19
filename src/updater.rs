@@ -28,6 +28,13 @@ pub fn update_controlling_session_count(count: usize) {
     CONTROLLING_SESSION_COUNT.store(count, Ordering::SeqCst);
 }
 
+// ChainRemote: 본사 앱이 마지막으로 알려 온 '연 원격' 수. 서비스의 자체 업데이터가 IPC
+//   (Data::CrActiveSessions)로 묻는다 — 이 값은 `--server` 프로세스에만 있다.
+#[cfg(target_os = "windows")]
+pub fn controlling_session_count() -> usize {
+    CONTROLLING_SESSION_COUNT.load(Ordering::SeqCst)
+}
+
 #[allow(dead_code)]
 pub fn start_auto_update() {
     let _sender = TX_MSG.lock().unwrap();

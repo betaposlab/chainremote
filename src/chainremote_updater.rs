@@ -5,7 +5,9 @@
 //! 5분 폴링으로 본사가 timestamp 를 갱신하면 즉시 적용 사이클을 발동한다. 다운로드 끝나면 바로
 //! 적용 — 서비스가 LocalSystem 권한으로 setup.exe 를 사일런트 실행하고, Inno 의
 //! CloseApplications=yes 가 ChainRemote.exe 종료/재시작을, install_me() 가 서비스 stop/start 를
-//! 처리한다. 활성 원격 세션 중엔 어느 채널이든 적용을 보류한다(거래처 작업 보호).
+//! 처리한다. 자동 채널(push·정기)은 원격 중이면 적용을 보류한다 — 이 PC 로 들어온 원격과
+//! 이 PC 의 본사 앱이 연 원격 둘 다(인스톨러가 ChainRemote.exe 를 끄면 둘 다 끊긴다).
+//! 사용자가 직접 누른 "지금 설치"는 바로 적용한다.
 //!
 //! 전부 Windows 서비스(LocalSystem)에서 도니 UAC 없음. pending 파일은
 //! C:\ProgramData\ChainRemote\pending\ (LocalSystem owner, Users read-only).
@@ -16,7 +18,7 @@
 #![cfg(target_os = "windows")]
 
 use crate::chainremote_update_common::{is_newer, parse_version, verify_sha256};
-use hbb_common::{bail, log, ResultType};
+use hbb_common::{bail, log, tokio, ResultType};
 use std::{
     io::Write,
     path::PathBuf,
@@ -27,7 +29,10 @@ const LATEST_JSON_URL: &str = "https://sepani.synology.me/chainremote/latest.jso
 const PUSH_JSON_URL: &str = "https://sepani.synology.me/chainremote/push.json";
 const FULL_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60 * 24); // 24h — latest.json 정기 체크
 const PUSH_POLL_INTERVAL: Duration = Duration::from_secs(60 * 5); // 5분 — push.json 즉시 알림 채널
-const DEFERRED_RETRY_INTERVAL: Duration = Duration::from_secs(60 * 15); // 15분 — Deferred 후 다시 alive_conns 체크
+const DEFERRED_RETRY_INTERVAL: Duration = Duration::from_secs(60 * 15); // 15분 — Deferred 후 다시 원격 수 확인
+// 원격 중이라 미룬 지 이만큼 지나면 그냥 설치한다. 본사 앱이 원격을 연 채 비정상 종료하면 그
+//   앱이 마지막으로 알린 수가 `--server` 에 남는다 — 그 수 때문에 영영 못 올라가는 일을 막는다.
+const MAX_DEFER: Duration = Duration::from_secs(60 * 60 * 24);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60 * 5); // 부팅 후 5분 — 네트워크 안정 대기
 const PENDING_DIR: &str = r"C:\ProgramData\ChainRemote\pending";
 const PENDING_FILE: &str = "ChainRemote_Setup.exe";
@@ -137,7 +142,8 @@ pub fn start_in_service() {
         ));
         std::thread::sleep(FIRST_CHECK_DELAY);
 
-        // last_full_check 는 AlreadyLatest/Err 때만 갱신. Deferred 는 짧은 주기 재시도하려고 별도 추적.
+        // last_full_check 는 정기 점검을 24시간 뒤로 미는 시계 — 최신·실패·미룸 어느 쪽이든 갱신한다.
+        //   실패·미룸의 재시도는 last_deferred_retry(15분)가 맡는다.
         let mut last_full_check: Option<Instant> = None;
         let mut last_deferred_retry: Option<Instant> = None;
         let mut last_push_timestamp: Option<String> = None;
@@ -147,10 +153,11 @@ pub fn start_in_service() {
         loop {
             // 수동 "지금 설치" — 최우선, 즉시 적용. 비권한 UI 가 만든 플래그를 SYSTEM 이 감지·삭제한
             //     뒤 check_and_apply_once(다운로드+검증+launch_privileged_process 로 Inno 사일런트 실행).
+            //     사용자가 직접 누른 것이라 원격 중이어도 기다리지 않는다(버튼은 "곧 재시작"이라고 알린다).
             if std::path::Path::new(MANUAL_TRIGGER_FLAG).exists() {
                 let _ = std::fs::remove_file(MANUAL_TRIGGER_FLAG);
                 flog("manual trigger detected -> applying now");
-                match check_and_apply_once() {
+                match check_and_apply_once(true) {
                     Ok(CycleResult::Applied) => {
                         flog("manual apply launched, exiting loop");
                         return;
@@ -182,13 +189,26 @@ pub fn start_in_service() {
                     flog(&format!(
                         "push signal received ts={}, target v{}", push.timestamp, push.version
                     ));
-                    match check_and_apply_once() {
+                    match check_and_apply_once(false) {
                         Ok(CycleResult::Applied) => {
                             flog("push-triggered apply launched, exiting loop");
                             return;
                         }
+                        // 이 신호는 위에서 이미 소비했다. 원격 중이라 미뤘거나 받다가 실패했을 때
+                        //   재시도를 걸지 않으면 다음 24시간 정기 점검까지 옛 판으로 남는다.
+                        //   정기 경로처럼 15분 뒤 다시 본다(last_full_check 도 당겨 같은 tick 에
+                        //   아래 정기 점검이 똑같은 일을 한 번 더 하지 않게).
+                        Ok(CycleResult::Deferred) => {
+                            flog("push cycle → Deferred (will retry in 15m)");
+                            last_full_check = Some(Instant::now());
+                            last_deferred_retry = Some(Instant::now());
+                        }
                         Ok(other) => flog(&format!("push cycle → {:?}", other)),
-                        Err(e) => flog(&format!("push cycle failed: {}", e)),
+                        Err(e) => {
+                            flog(&format!("push cycle failed: {} (will retry in 15m)", e));
+                            last_full_check = Some(Instant::now());
+                            last_deferred_retry = Some(Instant::now());
+                        }
                     }
                 }
                 }
@@ -202,7 +222,7 @@ pub fn start_in_service() {
                 .map(|t| t.elapsed() >= DEFERRED_RETRY_INTERVAL)
                 .unwrap_or(false);
             if need_full || need_deferred_retry {
-                match check_and_apply_once() {
+                match check_and_apply_once(false) {
                     Ok(CycleResult::Applied) => {
                         flog("scheduled apply launched, exiting loop");
                         return;
@@ -213,9 +233,13 @@ pub fn start_in_service() {
                         last_deferred_retry = None;
                     }
                     Ok(CycleResult::Deferred) => {
-                        // Deferred 는 last_full_check 를 갱신하지 않고 last_deferred_retry 만 갱신해
-                        // 15분 후 재시도한다. alive_conns 가 풀리면 즉시 적용된다.
-                        flog("scheduled cycle → Deferred (active session, will retry in 15m)");
+                        // 15분 뒤 last_deferred_retry 로 다시 본다. 원격이 끝나 있으면 그때 적용된다.
+                        //   last_full_check 도 갱신해야 한다 — 그대로 두면 첫 부팅(None)이나 24시간이
+                        //   지난 뒤엔 need_full 이 계속 참이라 원격이 이어지는 내내 매 tick(2초)마다
+                        //   latest.json·sha 검사·원격 질의를 되풀이한다. 예전엔 원격 판정이 늘 비어
+                        //   이 갈래가 한 번도 안 걸려서 드러나지 않았다.
+                        flog("scheduled cycle → Deferred (will retry in 15m)");
+                        last_full_check = Some(Instant::now());
                         last_deferred_retry = Some(Instant::now());
                     }
                     Err(e) => {
@@ -257,13 +281,15 @@ fn try_fetch_push() -> Option<PushSignal> {
 }
 
 /// 한 사이클: latest.json → 버전 비교 → 다운 → SHA256 검증 → setup.exe 사일런트 실행.
-fn check_and_apply_once() -> ResultType<CycleResult> {
+/// `manual` 은 사용자가 직접 누른 "지금 설치" — 원격 중이어도 기다리지 않는다.
+fn check_and_apply_once(manual: bool) -> ResultType<CycleResult> {
     let latest = fetch_latest()?;
     flog(&format!("latest.json → version={}, url={}", latest.version, latest.url));
 
     let current = parse_version(crate::CHAINREMOTE_VERSION)?;
     let new_v = parse_version(&latest.version)?;
     if !is_newer(new_v, current) {
+        *DEFER_SINCE.lock().unwrap() = None;
         return Ok(CycleResult::AlreadyLatest);
     }
 
@@ -279,10 +305,8 @@ fn check_and_apply_once() -> ResultType<CycleResult> {
         flog("pending file already valid, reusing");
     }
 
-    // 원격 세션이 진행 중이면 적용 보류 — pending 파일은 두고 다음 사이클에 재시도.
-    let alive = crate::Connection::alive_conns();
-    if !alive.is_empty() {
-        flog(&format!("active sessions ({} conn) → deferring install", alive.len()));
+    // 원격 중이면 적용 보류 — pending 파일은 두고 다음 사이클에 재시도.
+    if !manual && should_defer_for_sessions() {
         return Ok(CycleResult::Deferred);
     }
 
@@ -290,6 +314,60 @@ fn check_and_apply_once() -> ResultType<CycleResult> {
     spawn_silent_install(&pending_path)?;
     flog("silent install spawned successfully");
     Ok(CycleResult::Applied)
+}
+
+// 원격 때문에 처음 미룬 시각. 미룬 채 MAX_DEFER 가 지나면 그냥 설치한다.
+static DEFER_SINCE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// 인스톨러는 ChainRemote.exe 를 전부 끄므로 이 PC 로 들어온 원격도, 이 PC 의 본사 앱이 연 원격도
+/// 끊긴다. 둘 다 서비스가 띄운 `--server` 프로세스에만 있어 IPC 로 묻는다. 이 서비스 프로세스의
+/// `Connection::alive_conns()` 는 늘 비어 있어서 예전 판정은 한 번도 걸리지 않았다(2026-12-19 확인).
+fn should_defer_for_sessions() -> bool {
+    let (incoming, outgoing) = match active_sessions() {
+        Ok(counts) => counts,
+        // 묻지 못하면(`--server` 가 안 떠 있거나 멈춤) 예전처럼 설치한다. 지킬 원격이 없을 공산이
+        //   크고, 업데이트가 막혀 고칠 길이 끊기는 쪽이 더 나쁘다.
+        Err(e) => {
+            flog(&format!("session check failed: {} → installing", e));
+            return false;
+        }
+    };
+    let mut since = DEFER_SINCE.lock().unwrap();
+    if incoming + outgoing == 0 {
+        *since = None;
+        return false;
+    }
+    let started = *since.get_or_insert_with(Instant::now);
+    let waited_min = started.elapsed().as_secs() / 60;
+    if started.elapsed() >= MAX_DEFER {
+        flog(&format!(
+            "active sessions (incoming {}, outgoing {}) for {}m → installing anyway",
+            incoming, outgoing, waited_min
+        ));
+        *since = None;
+        return false;
+    }
+    flog(&format!(
+        "active sessions (incoming {}, outgoing {}) → deferring install (waited {}m)",
+        incoming, outgoing, waited_min
+    ));
+    true
+}
+
+/// (이 PC 로 들어온 원격 수, 이 PC 의 본사 앱이 연 원격 수). 한 번 실패하면 2초 뒤 한 번 더.
+fn active_sessions() -> ResultType<(usize, usize)> {
+    match query_active_sessions() {
+        Ok(counts) => Ok(counts),
+        Err(_) => {
+            std::thread::sleep(Duration::from_secs(2));
+            query_active_sessions()
+        }
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn query_active_sessions() -> ResultType<(usize, usize)> {
+    crate::ipc::get_cr_active_sessions(3000).await
 }
 
 fn fetch_latest() -> ResultType<LatestRelease> {

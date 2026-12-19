@@ -304,6 +304,10 @@ fn tick() -> ResultType<()> {
     }
 
     // 원격세션 가드 — 작업 중인 거래처 화면을 보호
+    //   ★이 파일은 서비스 프로세스에서 돌아 `alive_conns()` 가 늘 비어 있다(연결은 `--server`
+    //   프로세스가 받는다). 이 가드와 아래 두 곳은 한 번도 걸린 적이 없고, 실제 보호는 설치
+    //   시간대 창과 재접속 grace 가 해 왔다. 살리려면 IPC(Data::CrActiveSessions)로 묻는다 —
+    //   HQ 쪽 chainremote_updater.rs 가 그렇게 한다. 살리면 동작이 바뀐다(원격 중 설치가 미뤄짐).
     let alive = crate::Connection::alive_conns();
     if !alive.is_empty() {
         flog(&format!(

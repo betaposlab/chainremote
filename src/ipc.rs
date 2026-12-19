@@ -422,6 +422,11 @@ pub enum Data {
     ControlPermissionsRemoteModify(Option<bool>),
     #[cfg(target_os = "windows")]
     FileTransferEnabledState(Option<bool>),
+    // ChainRemote: 서비스의 자체 업데이터(chainremote_updater.rs)가 설치 직전에 묻는 원격 수 —
+    //   (이 PC 로 들어온 원격, 이 PC 의 본사 앱이 연 원격). 둘 다 서비스가 띄운 `--server`
+    //   프로세스에만 있어 서비스는 직접 셀 수 없다. 물을 땐 None, 답은 Some.
+    #[cfg(target_os = "windows")]
+    CrActiveSessions(Option<(usize, usize)>),
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -956,6 +961,16 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(
                 stream
                     .send(&Data::FileTransferEnabledState(Some(enabled)))
+                    .await
+            );
+        }
+        #[cfg(target_os = "windows")]
+        Data::CrActiveSessions(None) => {
+            let incoming = crate::Connection::alive_conns().len();
+            let outgoing = crate::updater::controlling_session_count();
+            allow_err!(
+                stream
+                    .send(&Data::CrActiveSessions(Some((incoming, outgoing))))
                     .await
             );
         }
@@ -1578,6 +1593,17 @@ pub async fn get_port_forward_session_count(ms_timeout: u64) -> ResultType<usize
         return Ok(count);
     }
     bail!("Failed to get port forward session count");
+}
+
+// ChainRemote: 위 CrActiveSessions 를 묻는다 — (들어온 원격 수, 본사 앱이 연 원격 수).
+#[cfg(target_os = "windows")]
+pub async fn get_cr_active_sessions(ms_timeout: u64) -> ResultType<(usize, usize)> {
+    let mut c = connect(ms_timeout, "").await?;
+    c.send(&Data::CrActiveSessions(None)).await?;
+    if let Some(Data::CrActiveSessions(Some(counts))) = c.next_timeout(ms_timeout).await? {
+        return Ok(counts);
+    }
+    bail!("Failed to get active sessions");
 }
 
 #[cfg(feature = "hwcodec")]
