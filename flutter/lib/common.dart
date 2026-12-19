@@ -3869,6 +3869,77 @@ parseParamScreenRect(Map<String, dynamic> params) {
   return screenRect;
 }
 
+// ── 탭을 끌어 새 창으로 떼기(2026-12-19) ──────────────────────────────────────────
+// 좌표는 전부 window_size 기준으로만 다룬다(맥=포인트, 윈도우=물리 픽셀). 창 관리 플러그인
+// (desktop_multi_window)의 getFrame/setFrame 은 맥에서 '지금 키 창이 있는 화면' 높이로
+// 위아래를 뒤집고, window_size 는 '모든 화면의 맨 위'로 뒤집는다. 외장 모니터를 쓰면 둘이
+// 어긋나므로 섞으면 새 창이 엉뚱한 높이에 뜬다. 읽기·쓰기·화면 목록을 한쪽으로 맞춘다.
+
+/// 끌어 놓은 자리에 맞춘 새 창의 자리. 떼는 쪽 창에서 부른다.
+/// [dropAt]·[anchor] 는 이 창 기준 논리 좌표([TabDragOutCallback] 참고).
+/// 창 크기는 지금 창과 같게 두되, 놓은 자리가 있는 화면 안에 다 들어오게 줄이고 옮긴다.
+/// 맥·윈도우가 아니면(혹은 창 정보를 못 읽으면) null — 예전처럼 저장된 위치로 연다.
+Future<Rect?> crDetachFrameFor(Offset dropAt, Offset anchor) async {
+  if (!isMacOS && !isWindows) return null;
+  try {
+    final info = await window_size.getWindowInfo();
+    final scale = isWindows ? info.scaleFactor : 1.0;
+    final src = info.frame;
+    final drop = src.topLeft + dropAt * scale;
+    final target = (src.topLeft + (dropAt - anchor) * scale) & src.size;
+    Rect? area;
+    for (final s in await window_size.getScreenList()) {
+      if (s.frame.contains(drop)) {
+        area = s.visibleFrame;
+        break;
+      }
+    }
+    area ??= info.screen?.visibleFrame;
+    if (area == null || area.isEmpty) return target;
+    final w = min(target.width, area.width);
+    final h = min(target.height, area.height);
+    return Rect.fromLTWH(
+      target.left.clamp(area.left, area.right - w).toDouble(),
+      target.top.clamp(area.top, area.bottom - h).toDouble(),
+      w,
+      h,
+    );
+  } catch (e) {
+    debugPrint('crDetachFrameFor: $e');
+    return null;
+  }
+}
+
+/// 새 창 인자에 실려 온 떼기 자리. 없으면 null.
+Rect? parseParamCrDetachFrame(Map<String, dynamic> params) {
+  final f = params[kCrDetachFrameParam];
+  if (f is! Map) return null;
+  final l = f['l'], t = f['t'], w = f['w'], h = f['h'];
+  if (l is! num || t is! num || w is! num || h is! num) return null;
+  if (w <= 0 || h <= 0) return null;
+  return Rect.fromLTWH(
+      l.toDouble(), t.toDouble(), w.toDouble(), h.toDouble());
+}
+
+/// 떼어 온 창을 [crDetachFrameFor] 가 정한 자리에 둔다. 새 창 자신이 부른다.
+/// 그 사이 모니터를 빼는 등으로 그 자리가 어느 화면에도 없으면 false — 부르는 쪽이
+/// 예전처럼 저장된 위치로 연다.
+Future<bool> crPlaceDetachedWindow(Rect frame) async {
+  try {
+    final screens = await window_size.getScreenList();
+    final onScreen = screens.any((s) {
+      final i = frame.intersect(s.visibleFrame);
+      return i.width >= 100 && i.height >= 50;
+    });
+    if (!onScreen) return false;
+    window_size.setWindowFrame(frame);
+    return true;
+  } catch (e) {
+    debugPrint('crPlaceDetachedWindow: $e');
+    return false;
+  }
+}
+
 get isInputSourceFlutter => stateGlobal.getInputSource() == "Input source 2";
 
 class _CountDownButton extends StatefulWidget {

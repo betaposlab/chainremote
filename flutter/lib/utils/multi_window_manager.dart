@@ -66,13 +66,24 @@ class RustDeskMultiWindowManager {
   final List<int> _portForwardWindows = List.empty(growable: true);
   final List<int> _terminalWindows = List.empty(growable: true);
 
+  // [frame]: 탭을 끌어 떼었을 때 새 창을 놓을 자리. window_size 좌표다 — 이 클래스의
+  //   getFrame/setFrame 좌표와 맥에서 다르니 섞지 말 것(crDetachFrameFor 참고).
+  //   없으면 예전처럼 저장된 창 위치로 연다(우클릭 [새 창으로 분리]).
   moveTabToNewWindow(int windowId, String peerId, String sessionId,
-      WindowType windowType) async {
+      WindowType windowType,
+      {Rect? frame}) async {
     var params = {
       'type': windowType.index,
       'id': peerId,
       'tab_window_id': windowId,
       'session_id': sessionId,
+      if (frame != null)
+        kCrDetachFrameParam: {
+          'l': frame.left,
+          't': frame.top,
+          'w': frame.width,
+          'h': frame.height,
+        },
     };
     if (windowType == WindowType.RemoteDesktop) {
       await _newSession(

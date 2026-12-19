@@ -1376,9 +1376,20 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         } catch (e) {
           debugPrint("Failed to parse window type '${call.arguments}': $e");
         }
+        // 탭을 끌어 뗀 경우엔 놓은 자리(l,t,w,h)가 뒤에 붙어 온다.
+        Rect? frame;
+        if (args.length >= 8) {
+          final v = <double?>[
+            for (var i = 4; i < 8; i++) double.tryParse('${args[i]}')
+          ];
+          if (!v.contains(null)) {
+            frame = Rect.fromLTWH(v[0]!, v[1]!, v[2]!, v[3]!);
+          }
+        }
         if (windowId != null && windowType != null) {
           await rustDeskWinManager.moveTabToNewWindow(
-              windowId, args[1], args[2], windowType);
+              windowId, args[1], args[2], windowType,
+              frame: frame);
         }
       } else if (call.method == kWindowEventOpenMonitorSession) {
         final args = jsonDecode(call.arguments);

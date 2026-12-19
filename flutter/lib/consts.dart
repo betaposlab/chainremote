@@ -78,6 +78,8 @@ const String kWindowEventRemoteWindowCoords = "remote_window_coords";
 const String kWindowEventSetFullscreen = "set_fullscreen";
 
 const String kWindowEventMoveTabToNewWindow = "move_tab_to_new_window";
+// 탭을 끌어 뗀 새 창의 자리(l·t·w·h). 새 창 만들 때의 인자 안에 실린다.
+const String kCrDetachFrameParam = "cr_detach_frame";
 const String kWindowEventGetCachedSessionData = "get_cached_session_data";
 const String kWindowEventOpenMonitorSession = "open_monitor_session";
 

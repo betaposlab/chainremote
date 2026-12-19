@@ -231,6 +231,12 @@ typedef TabBuilder = Widget Function(
 typedef TabMenuBuilder = Widget Function(String key);
 typedef LabelGetter = Rx<String> Function(String key);
 
+/// 탭을 탭 줄 밖으로 끌어다 놓았을 때 부른다. 두 값 모두 이 창 기준 논리 좌표다.
+/// [dropAt] 은 놓은 자리, [anchor] 는 새 창 왼쪽 위에서 끌던 탭의 잡은 점까지의 거리.
+/// 새 창 왼쪽 위를 `dropAt - anchor` 에 두면 새 창에서도 그 탭이 커서 밑에 온다.
+typedef TabDragOutCallback = void Function(
+    String key, Offset dropAt, Offset anchor);
+
 /// [_lastClickTime], help to handle double click
 int _lastClickTime = 0;
 
@@ -243,6 +249,8 @@ class DesktopTab extends StatefulWidget {
   final Widget Function(Widget pageView)? pageViewBuilder;
   // Right click tab menu
   final TabMenuBuilder? tabMenuBuilder;
+  // 탭을 끌어 밖에 놓기(새 창으로 떼기). null 이면 예전처럼 끌어도 아무 일 없음.
+  final TabDragOutCallback? onTabDragOut;
   final Widget? tail;
   final Future<bool> Function()? onWindowCloseButton;
   final TabBuilder? tabBuilder;
@@ -268,6 +276,7 @@ class DesktopTab extends StatefulWidget {
     this.showClose = true,
     this.pageViewBuilder,
     this.tabMenuBuilder,
+    this.onTabDragOut,
     this.tail,
     this.onWindowCloseButton,
     this.tabBuilder,
@@ -303,6 +312,7 @@ class _DesktopTabState extends State<DesktopTab>
   Widget Function(Widget pageView)? get pageViewBuilder =>
       widget.pageViewBuilder;
   TabMenuBuilder? get tabMenuBuilder => widget.tabMenuBuilder;
+  TabDragOutCallback? get onTabDragOut => widget.onTabDragOut;
   Widget? get tail => widget.tail;
   Future<bool> Function()? get onWindowCloseButton =>
       widget.onWindowCloseButton;
@@ -670,6 +680,7 @@ class _DesktopTabState extends State<DesktopTab>
                               invisibleTabKeys: invisibleTabKeys,
                               tabBuilder: tabBuilder,
                               tabMenuBuilder: tabMenuBuilder,
+                              onTabDragOut: onTabDragOut,
                               labelGetter: labelGetter,
                               maxLabelWidth: maxLabelWidth,
                               selectedTabBackgroundColor:
@@ -922,6 +933,7 @@ class _ListView extends StatelessWidget {
 
   final TabBuilder? tabBuilder;
   final TabMenuBuilder? tabMenuBuilder;
+  final TabDragOutCallback? onTabDragOut;
   final LabelGetter? labelGetter;
   final double? maxLabelWidth;
   final Color? selectedTabBackgroundColor;
@@ -935,6 +947,7 @@ class _ListView extends StatelessWidget {
     required this.invisibleTabKeys,
     this.tabBuilder,
     this.tabMenuBuilder,
+    this.onTabDragOut,
     this.labelGetter,
     this.maxLabelWidth,
     this.selectedTabBackgroundColor,
@@ -1013,11 +1026,193 @@ class _ListView extends StatelessWidget {
                     selectedBorderColor: selectedBorderColor,
                   ),
                 );
+                if (onTabDragOut != null) {
+                  return _CrDetachableTab(
+                    tabKey: tab.key,
+                    label: label,
+                    canDetach: state.value.tabs.length > 1,
+                    onDragOut: onTabDragOut!,
+                    child: child,
+                  );
+                }
                 return GestureDetector(
                   onPanStart: (e) {},
                   child: child,
                 );
               }).toList()));
+  }
+}
+
+/// 탭을 끌어 탭 줄 밖에 놓으면 그 거래처를 새 창으로 뗀다(크롬 탭처럼, 2026-12-19 Chang).
+///
+/// 탭 줄 근처에서 끄는 건 예전처럼 아무 일도 하지 않는다. 탭이 끌기를 먼저 잡아
+/// 창이 따라 움직이지 않게 하던 자리(위의 빈 onPanStart)를 그대로 이어받는다.
+/// 탭이 하나뿐이면 뗄 것이 없으니 끌기만 잡고 끝낸다.
+class _CrDetachableTab extends StatefulWidget {
+  final String tabKey;
+  final Rx<String> label;
+  final bool canDetach;
+  final TabDragOutCallback onDragOut;
+  final Widget child;
+
+  const _CrDetachableTab({
+    required this.tabKey,
+    required this.label,
+    required this.canDetach,
+    required this.onDragOut,
+    required this.child,
+  });
+
+  @override
+  State<_CrDetachableTab> createState() => _CrDetachableTabState();
+}
+
+class _CrDetachableTabState extends State<_CrDetachableTab> {
+  // 탭 줄 아래로 이만큼은 내려와야 떼기로 본다. 탭을 누르다 손이 조금 끌린 것까지
+  // 떼어 버리면 안 된다.
+  static const double _kDetachDistance = 40;
+
+  bool _dragging = false;
+  Offset _anchor = Offset.zero;
+  double _barBottom = 0;
+  final ValueNotifier<Offset> _pos = ValueNotifier(Offset.zero);
+  final ValueNotifier<bool> _out = ValueNotifier(false);
+  OverlayEntry? _ghost;
+
+  bool _isOut(Offset p) {
+    final size = MediaQuery.of(context).size;
+    if (p.dx < 0 || p.dy < 0 || p.dx > size.width || p.dy > size.height) {
+      return true;
+    }
+    return p.dy > _barBottom + _kDetachDistance;
+  }
+
+  void _onStart(DragStartDetails d) {
+    if (!widget.canDetach) return;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final tabTopLeft = box.localToGlobal(Offset.zero);
+    // 새 창에는 이 탭 하나만 있으니 탭 목록의 맨 앞에 놓인다. 그 자리를 기준으로 잡아야
+    // 새 창에서도 잡은 점이 커서 밑에 온다(목록이 스크롤돼 있어도 시작점은 같다).
+    final list = Scrollable.maybeOf(context)?.context.findRenderObject();
+    final listLeft = list is RenderBox && list.hasSize
+        ? list.localToGlobal(Offset.zero).dx
+        : tabTopLeft.dx;
+    final grab = d.globalPosition - tabTopLeft;
+    _anchor = Offset(listLeft + grab.dx, tabTopLeft.dy + grab.dy);
+    _barBottom = tabTopLeft.dy + box.size.height;
+    _pos.value = d.globalPosition;
+    _out.value = false;
+    _dragging = true;
+    _showGhost();
+  }
+
+  void _onUpdate(DragUpdateDetails d) {
+    if (!_dragging) return;
+    _pos.value = d.globalPosition;
+    _out.value = _isOut(d.globalPosition);
+  }
+
+  void _onEnd(DragEndDetails d) {
+    if (!_dragging) return;
+    _dragging = false;
+    _hideGhost();
+    final dropAt = _pos.value;
+    if (_isOut(dropAt)) {
+      widget.onDragOut(widget.tabKey, dropAt, _anchor);
+    }
+  }
+
+  void _onCancel() {
+    _dragging = false;
+    _hideGhost();
+  }
+
+  // 창 안에서 끄는 동안 커서 옆에 '놓으면 새 창으로' 표시를 띄운다. 창 밖으로 나가면
+  // 그릴 수 없지만, 거기까지 끌었다면 무엇을 하는지 이미 안다.
+  void _showGhost() {
+    _hideGhost();
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    final label = widget.label.value;
+    _ghost = OverlayEntry(
+      builder: (context) => ValueListenableBuilder<Offset>(
+        valueListenable: _pos,
+        builder: (context, p, _) => Positioned(
+          left: p.dx + 14,
+          top: p.dy + 14,
+          child: IgnorePointer(
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _out,
+              builder: (context, out, _) =>
+                  out ? _ghostChip(context, label) : const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      ),
+    );
+    overlay.insert(_ghost!);
+  }
+
+  Widget _ghostChip(BuildContext context, String label) {
+    final theme = Theme.of(context);
+    return Material(
+      elevation: 6,
+      color: theme.cardColor,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: MyTheme.accent),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.open_in_new, size: 15, color: MyTheme.accent),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 200),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '놓으면 새 창으로',
+              style: TextStyle(fontSize: 12, color: MyTheme.accent),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _hideGhost() {
+    _ghost?.remove();
+    _ghost = null;
+  }
+
+  @override
+  void dispose() {
+    _hideGhost();
+    _pos.dispose();
+    _out.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onPanStart: _onStart,
+      onPanUpdate: _onUpdate,
+      onPanEnd: _onEnd,
+      onPanCancel: _onCancel,
+      child: widget.child,
+    );
   }
 }
 

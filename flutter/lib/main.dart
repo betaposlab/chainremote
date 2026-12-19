@@ -246,6 +246,10 @@ void runMultiWindow(
   }
   switch (appType) {
     case kAppTypeDesktopRemote:
+      // 탭을 끌어 떼어 온 창은 놓은 자리에 둔다. 여기서 저장된 위치로 되돌리면 원격 탭
+      // 화면(initState)이 놓은 자리와 경주가 붙어, 늦게 끝난 쪽 자리에 창이 선다.
+      final detach = parseParamCrDetachFrame(argument);
+      if (detach != null && await crPlaceDetachedWindow(detach)) break;
       // If screen rect is set, the window will be moved to the target screen and then set fullscreen.
       if (argument['screen_rect'] == null) {
         // display can be used to control the offset of the window.

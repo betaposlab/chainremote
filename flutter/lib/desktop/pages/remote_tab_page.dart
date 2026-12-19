@@ -49,6 +49,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   String? peerId;
   bool _isScreenRectSet = false;
   int? _display;
+  // 탭을 끌어 떼어 온 창일 때 놓은 자리(window_size 좌표).
+  Rect? _crDetachFrame;
 
   var connectionMap = RxList<Widget>.empty(growable: true);
 
@@ -62,6 +64,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     final screenRect = parseParamScreenRect(params);
     _isScreenRectSet = screenRect != null;
     _display = display as int?;
+    _crDetachFrame = parseParamCrDetachFrame(params);
     tryMoveToScreenAndSetFullscreen(screenRect);
     if (peerId != null) {
       ConnectionTypeState.init(peerId!);
@@ -116,7 +119,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         replace: true);
 
     if (!_isScreenRectSet) {
-      Future.delayed(Duration.zero, () {
+      Future.delayed(Duration.zero, () async {
+        // 탭을 끌어 떼어 온 창이면 놓은 자리에 둔다. 못 두면 예전처럼 저장된 위치로.
+        final detach = _crDetachFrame;
+        if (detach != null && await crPlaceDetachedWindow(detach)) return;
         restoreWindowPosition(
           WindowType.RemoteDesktop,
           windowId: windowId(),
@@ -160,6 +166,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
+        onTabDragOut: _crDetachTabByDrag,
         // 2026-05-27 v4: toolbar 를 탭바 라인의 tail 슬롯에 넣었다. 거래처 화면 위에
         // 떠 있지 않고, 탭 라벨 "424... @ ..." 와 같은 행에 컨트롤이 붙는다.
         tail: Obx(() {
@@ -314,6 +321,25 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
               enableResizeEdges: subWindowManagerEnableResizeEdges,
               windowId: stateGlobal.windowId,
             ));
+  }
+
+  // 탭을 끌어 탭 줄 밖에 놓았다 → 그 거래처를 놓은 자리의 새 창으로 뗀다(2026-12-19 Chang:
+  //   두 매장을 나란히 띄워 비교하고 싶은데 탭을 번갈아 누르기 힘들다).
+  //   세션은 끊지 않는다. 우클릭 [이 거래처 새 창으로 분리] 와 똑같은 길을 타고, 놓은
+  //   자리만 덧붙는다 — 새 창이 이 창에 남은 화면 자료를 받아 가고, 이 창은 세션을 닫지
+  //   않은 채 탭만 치운다(closeSessionOnDispose=false → 지원기록·그리기 정리도 안 돈다).
+  Future<void> _crDetachTabByDrag(
+      String key, Offset dropAt, Offset anchor) async {
+    if (tabController.length < 2) return;
+    final page = tabController.widget(key);
+    if (page is! RemotePage) return;
+    final sessionId = page.ffi.sessionId;
+    final frame = await crDetachFrameFor(dropAt, anchor);
+    final at = frame == null
+        ? ''
+        : ',${frame.left},${frame.top},${frame.width},${frame.height}';
+    await DesktopMultiWindow.invokeMethod(kMainWindowId,
+        kWindowEventMoveTabToNewWindow, '${windowId()},$key,$sessionId,RemoteDesktop$at');
   }
 
   // Note: Some dup code to ../widgets/remote_toolbar
@@ -566,6 +592,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         }
         await setNewConnectWindowFrame(windowId(), id!, prePeerCount,
             WindowType.RemoteDesktop, display, screenRect);
+        // 숨겨 두었던 창을 다시 쓰는 경우에도 끌어 놓은 자리로(창이 보이기 전에).
+        final detach = parseParamCrDetachFrame(args);
+        if (detach != null) await crPlaceDetachedWindow(detach);
         Future.delayed(Duration(milliseconds: isWindows ? 100 : 0), () async {
           await windowOnTop(windowId());
         });
