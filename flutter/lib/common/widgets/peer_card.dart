@@ -251,7 +251,7 @@ CrVanState? crVanState(BuildContext context, Peer peer) {
   //   그 뒤에 리더기를 켜면 KSCAT 혼자는 안 살고, 포스앱이 켜져 영업 중으로 보일 때 에이전트가 다시 띄워 살린다.
   return CrVanState(null, '$van 대기', c.chipBg, c.textSubtle,
       '$van 관제는 켜져 있고 데몬은 아직 안 돕니다.\n리더기를 켜지 않은 영업 준비 전이면 정상입니다 — '
-      '포스앱(OKPOS)이 켜지면 에이전트가 데몬을 다시 띄워 살립니다.');
+      '포스앱(OKPOS·POPS)이 켜지면 에이전트가 데몬을 다시 띄워 살립니다.');
 }
 
 /// VAN 표시의 색·설명 — 카드 배지와 표 칸이 같이 쓴다.
